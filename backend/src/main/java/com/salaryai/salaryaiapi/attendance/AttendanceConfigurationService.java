@@ -57,7 +57,8 @@ public class AttendanceConfigurationService {
         support.validateScheduleTimes(
                 request.defaultStartTime(), request.defaultEndTime(),
                 request.defaultBreakMinutes(), false);
-        validateDateRange(request.payrollLockThrough(), null);
+        AttendanceRequestValidator.boundedDate(request.payrollLockThrough(), "Payroll lock date");
+        support.acquireLock(organizationId, "settings", organizationId);
 
         AttendanceSettings existing = settingsRepository.findByOrganizationId(organizationId)
                 .orElse(null);
@@ -117,7 +118,7 @@ public class AttendanceConfigurationService {
         String workingDays = support.normalizeWorkingDays(request.workingDays());
         support.validateScheduleTimes(
                 request.startTime(), request.endTime(), request.breakMinutes(), request.overnight());
-        validateDateRange(request.effectiveTo(), request.effectiveFrom());
+        AttendanceRequestValidator.dateRange(request.effectiveFrom(), request.effectiveTo());
         validateName(request.name());
 
         AttendanceSchedule schedule = new AttendanceSchedule(
@@ -146,11 +147,11 @@ public class AttendanceConfigurationService {
         String workingDays = support.normalizeWorkingDays(request.workingDays());
         support.validateScheduleTimes(
                 request.startTime(), request.endTime(), request.breakMinutes(), request.overnight());
-        validateDateRange(request.effectiveTo(), request.effectiveFrom());
+        AttendanceRequestValidator.dateRange(request.effectiveFrom(), request.effectiveTo());
         validateName(request.name());
 
         if (scheduleRepository.existsByNameAndOrganizationIdAndIdNot(
-                organizationId, request.name(), scheduleId)) {
+                request.name(), organizationId, scheduleId)) {
             throw new AttendanceConflictException("A schedule with this name already exists.");
         }
 
@@ -197,8 +198,10 @@ public class AttendanceConfigurationService {
 
         Objects.requireNonNull(request, "request must not be null");
         Employee employee = support.requireEmployee(organizationId, request.employeeId());
+        support.acquireLock(organizationId, "assignment", employee.getId());
         AttendanceSchedule schedule = support.requireSchedule(organizationId, request.scheduleId());
-        validateDateRange(request.effectiveTo(), request.effectiveFrom());
+        AttendanceRequestValidator.dateRange(request.effectiveFrom(), request.effectiveTo());
+        validateAssignableSchedule(schedule, request.effectiveFrom(), request.effectiveTo());
         validateNoOverlap(
                 organizationId, employee.getId(), request.effectiveFrom(), request.effectiveTo(), null);
 
@@ -220,12 +223,14 @@ public class AttendanceConfigurationService {
             com.salaryai.salaryaiapi.attendance.dto.ScheduleAssignmentRequest request,
             String actor) {
 
+        support.acquireLock(organizationId, "assignment", assignmentId);
         EmployeeScheduleAssignment assignment = assignmentRepository
                 .findByIdAndOrganizationId(assignmentId, organizationId)
                 .orElseThrow(com.salaryai.salaryaiapi.attendance.exception.AttendanceNotFoundException::new);
         support.validateVersion(request.version(), assignment.getVersion());
         AttendanceSchedule schedule = support.requireSchedule(organizationId, request.scheduleId());
-        validateDateRange(request.effectiveTo(), request.effectiveFrom());
+        AttendanceRequestValidator.dateRange(request.effectiveFrom(), request.effectiveTo());
+        validateAssignableSchedule(schedule, request.effectiveFrom(), request.effectiveTo());
         validateNoOverlap(organizationId, assignment.getEmployee().getId(),
                 request.effectiveFrom(), request.effectiveTo(), assignmentId);
 
@@ -240,6 +245,7 @@ public class AttendanceConfigurationService {
     public void deleteAssignment(
             Long organizationId, Long assignmentId, String actor, Long version) {
 
+        support.acquireLock(organizationId, "assignment", assignmentId);
         EmployeeScheduleAssignment assignment = assignmentRepository
                 .findByIdAndOrganizationId(assignmentId, organizationId)
                 .orElseThrow(com.salaryai.salaryaiapi.attendance.exception.AttendanceNotFoundException::new);
@@ -275,7 +281,7 @@ public class AttendanceConfigurationService {
         support.validateVersion(request.version(), leaveType.getVersion());
         validateName(request.name());
         if (leaveTypeRepository.existsByNameAndOrganizationIdAndIdNot(
-                organizationId, request.name(), leaveTypeId)) {
+                request.name(), organizationId, leaveTypeId)) {
             throw new AttendanceConflictException("A leave type with this name already exists.");
         }
         leaveType.update(request.paid(), request.active());
@@ -286,7 +292,8 @@ public class AttendanceConfigurationService {
     private void validateNoOverlap(
             Long organizationId, Long employeeId, LocalDate from, LocalDate to, Long excludeId) {
 
-        LocalDate effectiveTo = to == null ? LocalDate.MAX : to;
+        // LocalDate.MAX is outside PostgreSQL's supported date range.
+        LocalDate effectiveTo = to == null ? LocalDate.of(9999, 12, 31) : to;
         if (assignmentRepository.countOverlapping(
                 organizationId, employeeId, from, effectiveTo, excludeId) > 0) {
             throw new AttendanceConflictException(
@@ -300,9 +307,20 @@ public class AttendanceConfigurationService {
         }
     }
 
-    private static void validateDateRange(LocalDate to, LocalDate from) {
-        if (from != null && to != null && to.isBefore(from)) {
-            throw new InvalidAttendanceRequestException("End date must not be before start date.");
+    private static void validateAssignableSchedule(
+            AttendanceSchedule schedule, LocalDate from, LocalDate to) {
+
+        if (!schedule.isActive()) {
+            throw new AttendanceConflictException("An inactive schedule cannot be assigned.");
+        }
+        if (schedule.getEffectiveFrom() != null && to != null
+                && schedule.getEffectiveFrom().isAfter(to)) {
+            throw new AttendanceConflictException(
+                    "Assignment ends before the schedule becomes effective.");
+        }
+        if (schedule.getEffectiveTo() != null && from != null
+                && schedule.getEffectiveTo().isBefore(from)) {
+            throw new AttendanceConflictException("Assignment starts after the schedule expired.");
         }
     }
 

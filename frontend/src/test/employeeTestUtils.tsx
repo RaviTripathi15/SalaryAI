@@ -92,11 +92,16 @@ export async function advanceDebounce() {
   })
 }
 
-function setNativeValue(element: HTMLInputElement | HTMLSelectElement, value: string) {
+function setNativeValue(
+  element: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement,
+  value: string,
+) {
   const prototype =
     element instanceof HTMLSelectElement
       ? HTMLSelectElement.prototype
-      : HTMLInputElement.prototype
+      : element instanceof HTMLTextAreaElement
+        ? HTMLTextAreaElement.prototype
+        : HTMLInputElement.prototype
   const setter = Object.getOwnPropertyDescriptor(prototype, 'value')?.set
   if (!setter) throw new Error('Native value setter was not available')
 
@@ -104,7 +109,7 @@ function setNativeValue(element: HTMLInputElement | HTMLSelectElement, value: st
 }
 
 export function setInput(container: HTMLElement, id: string, value: string) {
-  const input = container.querySelector<HTMLInputElement>(`#${id}`)
+  const input = container.querySelector<HTMLInputElement | HTMLTextAreaElement>(`#${id}`)
   if (!input) throw new Error(`Input ${id} was not rendered`)
 
   act(() => {
@@ -134,8 +139,12 @@ export function click(container: HTMLElement, selector: string) {
 }
 
 export function submitForm(container: HTMLElement) {
-  const form = container.querySelector('form')
-  if (!form) throw new Error('Form was not rendered')
+  submitFormAt(container, 0)
+}
+
+export function submitFormAt(container: HTMLElement, index: number) {
+  const form = container.querySelectorAll('form')[index]
+  if (!form) throw new Error(`Form ${index} was not rendered`)
 
   act(() => {
     form.dispatchEvent(

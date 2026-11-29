@@ -10,6 +10,10 @@ import com.salaryai.salaryaiapi.employee.exception.EmployeeNotFoundException;
 import com.salaryai.salaryaiapi.employee.exception.InvalidEmployeeRequestException;
 import com.salaryai.salaryaiapi.employee.exception.StaleEmployeeVersionException;
 import com.salaryai.salaryaiapi.employee.exception.UnauthorizedEmployeeAccessException;
+import com.salaryai.salaryaiapi.payroll.exception.InvalidPayrollRequestException;
+import com.salaryai.salaryaiapi.payroll.exception.PayrollConflictException;
+import com.salaryai.salaryaiapi.payroll.exception.PayrollNotFoundException;
+import com.salaryai.salaryaiapi.payroll.exception.UnauthorizedPayrollAccessException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -153,6 +157,42 @@ public class GlobalExceptionHandler {
         return ResponseEntity
                 .status(HttpStatus.FORBIDDEN)
                 .body(Map.of("error", UnauthorizedAttendanceAccessException.MESSAGE));
+    }
+
+    @ExceptionHandler(InvalidPayrollRequestException.class)
+    public ResponseEntity<Map<String, String>> handleInvalidPayrollRequest(
+            InvalidPayrollRequestException exception) {
+
+        return ResponseEntity
+                .badRequest()
+                .body(Map.of("error", exception.getMessage()));
+    }
+
+    @ExceptionHandler(PayrollNotFoundException.class)
+    public ResponseEntity<Map<String, String>> handlePayrollNotFound(
+            PayrollNotFoundException exception) {
+
+        return ResponseEntity
+                .status(HttpStatus.NOT_FOUND)
+                .body(Map.of("error", PayrollNotFoundException.MESSAGE));
+    }
+
+    @ExceptionHandler(PayrollConflictException.class)
+    public ResponseEntity<Map<String, String>> handlePayrollConflict(
+            PayrollConflictException exception) {
+
+        return ResponseEntity
+                .status(HttpStatus.CONFLICT)
+                .body(Map.of("error", exception.getMessage()));
+    }
+
+    @ExceptionHandler(UnauthorizedPayrollAccessException.class)
+    public ResponseEntity<Map<String, String>> handleUnauthorizedPayrollAccess(
+            UnauthorizedPayrollAccessException exception) {
+
+        return ResponseEntity
+                .status(HttpStatus.FORBIDDEN)
+                .body(Map.of("error", UnauthorizedPayrollAccessException.MESSAGE));
     }
 
     @ExceptionHandler({

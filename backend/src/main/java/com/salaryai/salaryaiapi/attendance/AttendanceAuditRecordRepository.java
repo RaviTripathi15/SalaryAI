@@ -15,17 +15,17 @@ public interface AttendanceAuditRecordRepository extends JpaRepository<Attendanc
     @Query(value = """
             SELECT a FROM AttendanceAuditRecord a
             WHERE a.organization.id = :organizationId
-              AND (:entityType IS NULL OR a.entityType = :entityType)
-              AND (:entityId IS NULL OR a.entityId = :entityId)
-              AND (:fromTime IS NULL OR a.occurredAt >= :fromTime)
-              AND (:toTime IS NULL OR a.occurredAt <= :toTime)
+              AND (CAST(:entityType AS string) IS NULL OR a.entityType = :entityType)
+              AND (CAST(:entityId AS long) IS NULL OR a.entityId = :entityId)
+              AND (CAST(:fromTime AS timestamp) IS NULL OR a.occurredAt >= :fromTime)
+              AND (CAST(:toTime AS timestamp) IS NULL OR a.occurredAt <= :toTime)
             """, countQuery = """
             SELECT COUNT(a) FROM AttendanceAuditRecord a
             WHERE a.organization.id = :organizationId
-              AND (:entityType IS NULL OR a.entityType = :entityType)
-              AND (:entityId IS NULL OR a.entityId = :entityId)
-              AND (:fromTime IS NULL OR a.occurredAt >= :fromTime)
-              AND (:toTime IS NULL OR a.occurredAt <= :toTime)
+              AND (CAST(:entityType AS string) IS NULL OR a.entityType = :entityType)
+              AND (CAST(:entityId AS long) IS NULL OR a.entityId = :entityId)
+              AND (CAST(:fromTime AS timestamp) IS NULL OR a.occurredAt >= :fromTime)
+              AND (CAST(:toTime AS timestamp) IS NULL OR a.occurredAt <= :toTime)
             """)
     Page<AttendanceAuditRecord> findByOrganizationIdWithFilters(
             @Param("organizationId") Long organizationId,

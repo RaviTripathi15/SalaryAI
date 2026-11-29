@@ -28,6 +28,9 @@ public interface EmployeeScheduleAssignmentRepository
               AND a.employee.id = :employeeId
               AND a.effectiveFrom <= :workDate
               AND (a.effectiveTo IS NULL OR a.effectiveTo >= :workDate)
+              AND a.schedule.active = true
+              AND a.schedule.effectiveFrom <= :workDate
+              AND (a.schedule.effectiveTo IS NULL OR a.schedule.effectiveTo >= :workDate)
             ORDER BY a.effectiveFrom DESC
             """)
     List<EmployeeScheduleAssignment> findEffectiveAssignments(
@@ -40,8 +43,8 @@ public interface EmployeeScheduleAssignmentRepository
             WHERE a.organization.id = :organizationId
               AND a.employee.id = :employeeId
               AND a.effectiveFrom <= :newTo
-              AND (:newFrom IS NULL OR a.effectiveTo IS NULL OR a.effectiveTo >= :newFrom)
-              AND (:excludeId IS NULL OR a.id <> :excludeId)
+              AND (CAST(:newFrom AS date) IS NULL OR a.effectiveTo IS NULL OR a.effectiveTo >= :newFrom)
+              AND (CAST(:excludeId AS long) IS NULL OR a.id <> :excludeId)
             """)
     long countOverlapping(
             @Param("organizationId") Long organizationId,

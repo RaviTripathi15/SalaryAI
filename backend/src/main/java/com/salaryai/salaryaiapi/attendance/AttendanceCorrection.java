@@ -80,6 +80,14 @@ public class AttendanceCorrection extends AbstractImmutableEntity {
     @Column(name = "payroll_locked", nullable = false)
     private boolean payrollLocked;
 
+    // Durable override values. Later punches recalculate raw events but must not
+    // silently erase an authorized correction.
+    @Column(name = "corrected_worked_minutes")
+    private Integer correctedWorkedMinutes;
+
+    @Column(name = "corrected_late_minutes")
+    private Integer correctedLateMinutes;
+
     protected AttendanceCorrection() {
         // Required by JPA.
     }
@@ -169,5 +177,19 @@ public class AttendanceCorrection extends AbstractImmutableEntity {
 
     public boolean isPayrollLocked() {
         return payrollLocked;
+    }
+
+    public Integer getCorrectedWorkedMinutes() {
+        return correctedWorkedMinutes;
+    }
+
+    public Integer getCorrectedLateMinutes() {
+        return correctedLateMinutes;
+    }
+
+    /** Records the authoritative calculated values alongside the correction. */
+    public void recordCalculatedValues(int workedMinutes, int lateMinutes) {
+        this.correctedWorkedMinutes = workedMinutes;
+        this.correctedLateMinutes = lateMinutes;
     }
 }

@@ -12,6 +12,10 @@ public interface AttendanceCorrectionRepository extends JpaRepository<Attendance
 
     Optional<AttendanceCorrection> findByIdAndOrganizationId(Long id, Long organizationId);
 
+    Optional<AttendanceCorrection>
+            findTopByOrganizationIdAndDailyAttendanceIdOrderByCorrectedAtDesc(
+                    Long organizationId, Long dailyAttendanceId);
+
     List<AttendanceCorrection> findAllByOrganizationIdAndDailyAttendanceIdOrderByCorrectedAtDesc(
             Long organizationId, Long dailyAttendanceId);
 

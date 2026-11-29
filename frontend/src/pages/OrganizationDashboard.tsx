@@ -213,11 +213,16 @@ function OrganizationDashboard() {
         <section className="admin-employee-nav" aria-labelledby="workspace-tools-title">
           <div>
             <h3 id="workspace-tools-title">Workspace tools</h3>
-            <p>Manage employee records for your approved organization.</p>
+            <p>Manage employee records and attendance for your approved organization.</p>
           </div>
-          <Link className="employee-primary-button" to="/organization/employees">
-            Employee management
-          </Link>
+          <div className="admin-employee-nav-actions">
+            <Link className="employee-primary-button" to="/organization/employees">
+              Employee management
+            </Link>
+            <Link className="employee-secondary-button" to="/organization/attendance">
+              Attendance management
+            </Link>
+          </div>
         </section>
       </section>
     </main>

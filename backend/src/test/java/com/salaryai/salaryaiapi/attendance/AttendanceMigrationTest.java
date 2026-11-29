@@ -3,6 +3,11 @@ package com.salaryai.salaryaiapi.attendance;
 import com.salaryai.salaryaiapi.admin.PlatformAdmin;
 import com.salaryai.salaryaiapi.employee.Employee;
 import com.salaryai.salaryaiapi.organization.Organization;
+import com.salaryai.salaryaiapi.payroll.PayrollPeriod;
+import com.salaryai.salaryaiapi.payroll.PayrollRecord;
+import com.salaryai.salaryaiapi.payroll.PayrollSnapshotLine;
+import com.salaryai.salaryaiapi.payroll.SalaryComponent;
+import com.salaryai.salaryaiapi.payroll.SalaryConfiguration;
 import org.flywaydb.core.Flyway;
 import org.hibernate.boot.Metadata;
 import org.hibernate.boot.MetadataSources;
@@ -75,7 +80,7 @@ class AttendanceMigrationTest {
                 .validateOnMigrate(true)
                 .load();
 
-        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(3);
+        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(5);
 
         try (Connection connection = dataSource.getConnection()) {
             assertIsolatedTestDatabase(connection);
@@ -111,6 +116,11 @@ class AttendanceMigrationTest {
                 "holidays",
                 "attendance_corrections",
                 "attendance_audit_records",
+                "salary_configurations",
+                "salary_components",
+                "payroll_periods",
+                "payroll_records",
+                "payroll_snapshot_lines",
                 "flyway_schema_history");
         assertThat(tables).noneMatch(table -> table.toLowerCase().contains("month"));
 
@@ -128,7 +138,7 @@ class AttendanceMigrationTest {
                 }
             }
         }
-        assertThat(versions).containsExactly("1", "2", "3");
+        assertThat(versions).containsExactly("1", "2", "3", "4", "5");
 
         Map<String, String> columnTypes = new HashMap<>();
         try (PreparedStatement statement = connection.prepareStatement(
@@ -150,6 +160,30 @@ class AttendanceMigrationTest {
                 "attendance_corrections.corrected_at", "timestamp with time zone");
         assertThat(columnTypes).containsEntry(
                 "attendance_audit_records.occurred_at", "timestamp with time zone");
+        assertThat(columnTypes).containsEntry(
+                "daily_attendance.calculation_time_zone_id", "character varying");
+        assertThat(columnTypes).containsEntry(
+                "daily_attendance.calculation_break_minutes", "integer");
+        assertThat(columnTypes).containsEntry(
+                "attendance_corrections.corrected_worked_minutes", "integer");
+        assertThat(columnTypes).containsEntry(
+                "salary_configurations.basic_salary", "numeric");
+        assertThat(columnTypes).containsEntry(
+                "payroll_records.payable_units", "numeric");
+        assertThat(columnTypes).containsEntry(
+                "payroll_periods.finalized_at", "timestamp with time zone");
+
+        boolean hasSettingsUniqueConstraint;
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT 1 FROM information_schema.table_constraints "
+                        + "WHERE table_schema = ? AND table_name = 'attendance_settings' "
+                        + "AND constraint_name = 'uk_attendance_settings_organization'")) {
+            statement.setString(1, SCHEMA);
+            try (ResultSet rows = statement.executeQuery()) {
+                hasSettingsUniqueConstraint = rows.next();
+            }
+        }
+        assertThat(hasSettingsUniqueConstraint).isTrue();
     }
 
     private void validateHibernateMapping() {
@@ -179,6 +213,11 @@ class AttendanceMigrationTest {
             sources.addAnnotatedClass(Holiday.class);
             sources.addAnnotatedClass(AttendanceCorrection.class);
             sources.addAnnotatedClass(AttendanceAuditRecord.class);
+            sources.addAnnotatedClass(SalaryConfiguration.class);
+            sources.addAnnotatedClass(SalaryComponent.class);
+            sources.addAnnotatedClass(PayrollPeriod.class);
+            sources.addAnnotatedClass(PayrollRecord.class);
+            sources.addAnnotatedClass(PayrollSnapshotLine.class);
 
             Metadata metadata = sources.buildMetadata();
             SchemaManagementToolCoordinator.process(

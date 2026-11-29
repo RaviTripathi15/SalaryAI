@@ -19,6 +19,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 
@@ -31,6 +32,7 @@ public class AttendanceRecordingService {
     private final DailyAttendanceRepository dailyAttendanceRepository;
     private final HolidayRepository holidayRepository;
     private final LeaveRequestRepository leaveRequestRepository;
+    private final AttendanceCorrectionRepository correctionRepository;
     private final AttendanceDomainSupport support;
 
     public AttendanceRecordingService(
@@ -38,12 +40,14 @@ public class AttendanceRecordingService {
             DailyAttendanceRepository dailyAttendanceRepository,
             HolidayRepository holidayRepository,
             LeaveRequestRepository leaveRequestRepository,
+            AttendanceCorrectionRepository correctionRepository,
             AttendanceDomainSupport support) {
 
         this.eventRepository = eventRepository;
         this.dailyAttendanceRepository = dailyAttendanceRepository;
         this.holidayRepository = holidayRepository;
         this.leaveRequestRepository = leaveRequestRepository;
+        this.correctionRepository = correctionRepository;
         this.support = support;
     }
 
@@ -65,9 +69,14 @@ public class AttendanceRecordingService {
         if (request.idempotencyKey() == null || request.idempotencyKey().isBlank()) {
             throw new InvalidAttendanceRequestException("Idempotency key is required.");
         }
+        if (request.employeeId() == null || request.employeeId() <= 0) {
+            throw new InvalidAttendanceRequestException("Employee is required.");
+        }
+        Instant occurredAt = request.occurredAt() == null ? Instant.now() : request.occurredAt();
+        AttendanceRequestValidator.instant(occurredAt, "Occurred at");
 
         // Serialize all punches for this employee, including duplicate submissions.
-        eventRepository.acquirePunchLock(request.employeeId() == null ? 0L : request.employeeId());
+        support.acquireLock(organizationId, "punch", request.employeeId());
 
         var existing = eventRepository.findByOrganizationIdAndIdempotencyKey(
                 organizationId, request.idempotencyKey());
@@ -77,6 +86,14 @@ public class AttendanceRecordingService {
                 throw new AttendanceConflictException(
                         "This idempotency key was used for a different attendance action.");
             }
+            if (!event.getEmployee().getId().equals(request.employeeId())) {
+                throw new AttendanceConflictException(
+                        "This idempotency key belongs to a different employee.");
+            }
+            // Replay is bound to the work date stored with the original event,
+            // never to the timestamp supplied with the replayed request.
+            support.requirePayrollUnlocked(
+                    support.requireSettings(organizationId), event.getWorkDate());
             return response(event, true);
         }
 
@@ -84,14 +101,18 @@ public class AttendanceRecordingService {
         AttendanceSettings settings = support.requireSettings(organizationId);
         ZoneId zone = support.requireZone(settings.getTimeZoneId());
 
-        Instant occurredAt = request.occurredAt() == null ? Instant.now() : request.occurredAt();
         LocalDate initialDate = occurredAt.atZone(zone).toLocalDate();
         AttendanceDomainSupport.ScheduleWindow window =
                 support.resolveWindow(organizationId, employee.getId(), initialDate, settings);
         LocalDate workDate = support.resolveWorkDate(occurredAt, zone, window);
+        if (type == AttendanceEventType.CHECK_OUT) {
+            workDate = resolveCheckOutWorkDate(
+                    organizationId, employee.getId(), initialDate, workDate);
+        }
         if (!workDate.equals(initialDate)) {
             window = support.resolveWindow(organizationId, employee.getId(), workDate, settings);
         }
+        support.requirePayrollUnlocked(settings, workDate);
 
         List<AttendanceEvent> events = new ArrayList<>(
                 eventRepository.findByOrganizationIdAndEmployeeIdAndWorkDateOrderByOccurredAtAsc(
@@ -142,6 +163,38 @@ public class AttendanceRecordingService {
         return response(saved, false);
     }
 
+    /** Anchors a check-out to the work date of the open check-in it completes. */
+    private LocalDate resolveCheckOutWorkDate(
+            Long organizationId, Long employeeId, LocalDate initialDate, LocalDate fallback) {
+
+        List<AttendanceEvent> candidates = new ArrayList<>(
+                eventRepository.findByOrganizationIdAndEmployeeIdAndWorkDateOrderByOccurredAtAsc(
+                        organizationId, employeeId, initialDate));
+        LocalDate previousDate = initialDate.minusDays(1);
+        if (!previousDate.isBefore(AttendanceRequestValidator.MIN_DATE)) {
+            candidates.addAll(eventRepository
+                    .findByOrganizationIdAndEmployeeIdAndWorkDateOrderByOccurredAtAsc(
+                            organizationId, employeeId, previousDate));
+        }
+        candidates.sort(Comparator.comparing(AttendanceEvent::getOccurredAt).reversed());
+
+        for (AttendanceEvent candidate : candidates) {
+            if (candidate.getEventType() != AttendanceEventType.CHECK_IN) {
+                continue;
+            }
+            boolean matched = eventRepository
+                    .findByOrganizationIdAndEmployeeIdAndWorkDateOrderByOccurredAtAsc(
+                            organizationId, employeeId, candidate.getWorkDate())
+                    .stream()
+                    .anyMatch(event -> event.getEventType() == AttendanceEventType.CHECK_OUT
+                            && !event.getOccurredAt().isBefore(candidate.getOccurredAt()));
+            if (!matched) {
+                return candidate.getWorkDate();
+            }
+        }
+        return fallback;
+    }
+
     private void recalculate(
             Long organizationId,
             Employee employee,
@@ -151,8 +204,17 @@ public class AttendanceRecordingService {
             AttendanceSettings settings,
             List<AttendanceEvent> events) {
 
+        DailyAttendance daily = dailyAttendanceRepository
+                .findForUpdate(organizationId, employee.getId(), workDate)
+                .orElse(null);
+        // An existing day is recalculated with its captured inputs; only a new
+        // day uses the organization's current settings.
+        AttendanceDomainSupport.CalculationContext context = daily == null
+                ? support.currentContext(organizationId, employee.getId(), workDate, settings)
+                : support.contextFor(daily, settings);
         AttendanceDomainSupport.CalculationResult result = support.calculate(
-                events, window, workDate, zone, settings.getGracePeriodMinutes());
+                events, context.window(), workDate, context.zone(),
+                context.gracePeriodMinutes(), context.policy());
 
         AttendanceStatus calculatedStatus = result.status();
         AttendanceStatus status;
@@ -161,28 +223,56 @@ public class AttendanceRecordingService {
         } else if (leaveRequestRepository.countApprovedOnDate(
                 organizationId, employee.getId(), workDate) > 0) {
             status = AttendanceStatus.ON_LEAVE;
-        } else if (!window.workingDays().contains(workDate.getDayOfWeek())) {
+        } else if (!context.window().workingDays().contains(workDate.getDayOfWeek())) {
             status = AttendanceStatus.WEEK_OFF;
         } else {
             status = calculatedStatus;
         }
 
-        DailyAttendance daily = dailyAttendanceRepository
-                .findForUpdate(organizationId, employee.getId(), workDate)
-                .orElseGet(() -> new DailyAttendance(
-                        support.organizationRef(organizationId), employee, workDate, status));
+        if (daily == null) {
+            daily = new DailyAttendance(
+                    support.organizationRef(organizationId), employee, workDate, status);
+        }
 
         daily.applyCalculation(
                 status,
-                support.scheduledStart(workDate, window, zone),
-                support.scheduledEnd(workDate, window, zone),
+                support.scheduledStart(workDate, context.window(), context.zone()),
+                support.scheduledEnd(workDate, context.window(), context.zone()),
                 result.firstCheckIn(),
                 result.lastCheckOut(),
-                Math.toIntExact(result.workedMinutes()),
-                Math.toIntExact(result.lateMinutes()),
+                AttendanceRequestValidator.boundedMinutes(result.workedMinutes(), "Worked minutes"),
+                AttendanceRequestValidator.boundedMinutes(result.lateMinutes(), "Late minutes"),
                 result.breakMinutes());
+        support.captureSnapshot(daily, context);
 
         dailyAttendanceRepository.saveAndFlush(daily);
+        reapplyCorrection(organizationId, daily);
+    }
+
+    /** A new punch recalculates raw events, but an authorized correction stays authoritative. */
+    private void reapplyCorrection(Long organizationId, DailyAttendance daily) {
+        if (daily.getId() == null) {
+            return;
+        }
+        correctionRepository
+                .findTopByOrganizationIdAndDailyAttendanceIdOrderByCorrectedAtDesc(
+                        organizationId, daily.getId())
+                .filter(correction -> correction.getCorrectedWorkedMinutes() != null)
+                .ifPresent(correction -> {
+                    daily.applyCalculation(
+                            correction.getCorrectedStatus(),
+                            daily.getScheduledStart(),
+                            daily.getScheduledEnd(),
+                            correction.getCorrectedCheckIn() == null
+                                    ? daily.getFirstCheckIn() : correction.getCorrectedCheckIn(),
+                            correction.getCorrectedCheckOut() == null
+                                    ? daily.getLastCheckOut() : correction.getCorrectedCheckOut(),
+                            correction.getCorrectedWorkedMinutes(),
+                            correction.getCorrectedLateMinutes() == null
+                                    ? daily.getLateMinutes() : correction.getCorrectedLateMinutes(),
+                            daily.getBreakMinutes());
+                    dailyAttendanceRepository.saveAndFlush(daily);
+                });
     }
 
     private PunchResponse response(AttendanceEvent event, boolean duplicateRequest) {

@@ -165,6 +165,27 @@ function EmployeeWorkspaceLayout({
           <Link to="/organization/employees/new">Add employee</Link>
         </nav>
 
+        <nav className="employee-nav attendance-nav" aria-label="Attendance management">
+          <span className="employee-nav-label">Attendance</span>
+          <Link to="/organization/attendance">Attendance overview</Link>
+          <Link to="/organization/attendance/daily">Daily attendance</Link>
+          <Link to="/organization/attendance/history">Employee history</Link>
+          <Link to="/organization/attendance/monthly">Monthly summary</Link>
+          <Link to="/organization/attendance/recording">Check in / out</Link>
+          <Link to="/organization/attendance/schedules">Schedules</Link>
+          <Link to="/organization/attendance/leave">Leave</Link>
+          <Link to="/organization/attendance/holidays">Holidays</Link>
+          <Link to="/organization/attendance/corrections">Corrections</Link>
+        </nav>
+
+        <nav className="employee-nav attendance-nav payroll-nav" aria-label="Payroll management">
+          <span className="employee-nav-label">Payroll</span>
+          <Link to="/organization/payroll">Payroll overview</Link>
+          <Link to="/organization/payroll/configurations">Salary configurations</Link>
+          <Link to="/organization/payroll/periods">Preview & finalize</Link>
+          <Link to="/organization/payroll/history">History & payslips</Link>
+        </nav>
+
         <p className="employee-sidebar-note">
           Employee records are visible only to your approved organization.
         </p>

@@ -12,5 +12,5 @@ public interface LeaveTypeRepository extends JpaRepository<LeaveType, Long> {
 
     List<LeaveType> findAllByOrganizationIdOrderByNameAsc(Long organizationId);
 
-    boolean existsByNameAndOrganizationIdAndIdNot(Long organizationId, String name, Long id);
+    boolean existsByNameAndOrganizationIdAndIdNot(String name, Long organizationId, Long id);
 }

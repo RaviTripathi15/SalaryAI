@@ -29,6 +29,12 @@ public class HolidayService {
 
     public HolidayResponse create(Long organizationId, String actor, HolidayRequest request) {
         validate(request);
+        support.requirePayrollUnlocked(
+                support.requireSettings(organizationId), request.holidayDate());
+        if (holidayRepository.findByOrganizationIdAndHolidayDate(
+                organizationId, request.holidayDate()).isPresent()) {
+            throw new AttendanceConflictException("A holiday already exists on this date.");
+        }
         Holiday holiday = new Holiday(
                 support.organizationRef(organizationId),
                 request.name(),
@@ -47,6 +53,9 @@ public class HolidayService {
         Holiday holiday = requireHoliday(organizationId, holidayId);
         support.validateVersion(request.version(), holiday.getVersion());
         validate(request);
+        AttendanceSettings settings = support.requireSettings(organizationId);
+        support.requirePayrollUnlocked(settings, holiday.getHolidayDate());
+        support.requirePayrollUnlocked(settings, request.holidayDate());
         if (holidayRepository.existsByOrganizationIdAndHolidayDateAndIdNot(
                 organizationId, request.holidayDate(), holidayId)) {
             throw new AttendanceConflictException("A holiday already exists on this date.");
@@ -55,13 +64,16 @@ public class HolidayService {
                 request.name(), request.holidayDate(), request.description(), request.calendarName());
         Holiday saved = flush(() -> holidayRepository.saveAndFlush(holiday));
         support.audit(organizationId, "HOLIDAY", saved.getId(),
-                AuditAction.HOLIDAY_UPDATED, actor, "Holiday updated.");
+                AuditAction.HOLIDAY_UPDATED, actor,
+                "Holiday " + saved.getId() + " updated to " + saved.getHolidayDate() + ".");
         return HolidayResponse.from(saved);
     }
 
     public void delete(Long organizationId, Long holidayId, String actor, Long version) {
         Holiday holiday = requireHoliday(organizationId, holidayId);
         support.validateVersion(version, holiday.getVersion());
+        support.requirePayrollUnlocked(
+                support.requireSettings(organizationId), holiday.getHolidayDate());
         if (holiday.getHolidayDate().isBefore(LocalDate.now())) {
             throw new AttendanceConflictException(
                     "Past holidays are retained for attendance history and cannot be deleted.");
@@ -69,7 +81,8 @@ public class HolidayService {
         holidayRepository.delete(holiday);
         holidayRepository.flush();
         support.audit(organizationId, "HOLIDAY", holidayId,
-                AuditAction.HOLIDAY_DELETED, actor, "Holiday deleted.");
+                AuditAction.HOLIDAY_DELETED, actor,
+                "Holiday " + holidayId + " deleted.");
     }
 
     @Transactional(readOnly = true)

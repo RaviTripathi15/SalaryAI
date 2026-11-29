@@ -12,5 +12,5 @@ public interface AttendanceScheduleRepository extends JpaRepository<AttendanceSc
 
     List<AttendanceSchedule> findAllByOrganizationIdOrderByEffectiveFromDesc(Long organizationId);
 
-    boolean existsByNameAndOrganizationIdAndIdNot(Long organizationId, String name, Long id);
+    boolean existsByNameAndOrganizationIdAndIdNot(String name, Long organizationId, Long id);
 }

@@ -9,6 +9,19 @@ import RegisterPage from './pages/RegisterPage'
 import EmployeeListPage from './pages/EmployeeListPage'
 import EmployeeFormPage from './pages/EmployeeFormPage'
 import EmployeeDetailsPage from './pages/EmployeeDetailsPage'
+import AttendanceDashboardPage from './pages/AttendanceDashboardPage'
+import DailyAttendancePage from './pages/DailyAttendancePage'
+import EmployeeAttendanceHistoryPage from './pages/EmployeeAttendanceHistoryPage'
+import MonthlyAttendancePage from './pages/MonthlyAttendancePage'
+import AttendanceRecordingPage from './pages/AttendanceRecordingPage'
+import ScheduleManagementPage from './pages/ScheduleManagementPage'
+import LeaveManagementPage from './pages/LeaveManagementPage'
+import HolidayManagementPage from './pages/HolidayManagementPage'
+import AttendanceCorrectionsPage from './pages/AttendanceCorrectionsPage'
+import PayrollDashboardPage from './pages/PayrollDashboardPage'
+import PayrollConfigurationPage from './pages/PayrollConfigurationPage'
+import PayrollPeriodPage from './pages/PayrollPeriodPage'
+import PayrollHistoryPage from './pages/PayrollHistoryPage'
 import './App.css'
 
 const workforcePhoto =
@@ -373,6 +386,60 @@ function App() {
       <Route
         path="/organization/employees/:id/edit"
         element={<EmployeeFormPage mode="edit" />}
+      />
+
+      <Route
+        path="/organization/attendance"
+        element={<AttendanceDashboardPage />}
+      />
+      <Route
+        path="/organization/attendance/daily"
+        element={<DailyAttendancePage />}
+      />
+      <Route
+        path="/organization/attendance/history"
+        element={<EmployeeAttendanceHistoryPage />}
+      />
+      <Route
+        path="/organization/attendance/monthly"
+        element={<MonthlyAttendancePage />}
+      />
+      <Route
+        path="/organization/attendance/recording"
+        element={<AttendanceRecordingPage />}
+      />
+      <Route
+        path="/organization/attendance/schedules"
+        element={<ScheduleManagementPage />}
+      />
+      <Route
+        path="/organization/attendance/leave"
+        element={<LeaveManagementPage />}
+      />
+      <Route
+        path="/organization/attendance/holidays"
+        element={<HolidayManagementPage />}
+      />
+      <Route
+        path="/organization/attendance/corrections"
+        element={<AttendanceCorrectionsPage />}
+      />
+
+      <Route
+        path="/organization/payroll"
+        element={<PayrollDashboardPage />}
+      />
+      <Route
+        path="/organization/payroll/configurations"
+        element={<PayrollConfigurationPage />}
+      />
+      <Route
+        path="/organization/payroll/periods"
+        element={<PayrollPeriodPage />}
+      />
+      <Route
+        path="/organization/payroll/history"
+        element={<PayrollHistoryPage />}
       />
 
       <Route

@@ -10,12 +10,14 @@ import jakarta.persistence.ForeignKey;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
 
 import java.time.LocalDate;
 import java.time.LocalTime;
 
 @Entity
-@Table(name = "attendance_settings")
+@Table(name = "attendance_settings", uniqueConstraints = @UniqueConstraint(
+        name = "uk_attendance_settings_organization", columnNames = {"organization_id"}))
 public class AttendanceSettings extends AbstractAuditedEntity {
 
     @ManyToOne(fetch = FetchType.LAZY, optional = false)

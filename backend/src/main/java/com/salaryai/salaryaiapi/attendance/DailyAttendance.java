@@ -16,6 +16,7 @@ import jakarta.persistence.UniqueConstraint;
 
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalTime;
 
 /** Authoritative calculated daily attendance state. */
 @Entity
@@ -66,6 +67,36 @@ public class DailyAttendance extends AbstractAuditedEntity {
 
     @Column(name = "break_minutes", nullable = false)
     private int breakMinutes;
+
+    // Snapshot of the calculation inputs that applied to this work date. Legacy
+    // rows can have null values; new rows always capture them.
+    @Column(name = "calculation_time_zone_id", length = 64)
+    private String calculationTimeZoneId;
+
+    @Column(name = "calculation_grace_minutes")
+    private Integer calculationGraceMinutes;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "calculation_policy", length = 30)
+    private CalculationPolicy calculationPolicy;
+
+    @Column(name = "calculation_break_minutes")
+    private Integer calculationBreakMinutes;
+
+    @Column(name = "schedule_name", length = 100)
+    private String scheduleName;
+
+    @Column(name = "schedule_working_days", length = 64)
+    private String scheduleWorkingDays;
+
+    @Column(name = "schedule_start_time")
+    private LocalTime scheduleStartTime;
+
+    @Column(name = "schedule_end_time")
+    private LocalTime scheduleEndTime;
+
+    @Column(name = "schedule_overnight")
+    private Boolean scheduleOvernight;
 
     protected DailyAttendance() {
         // Required by JPA.
@@ -125,6 +156,83 @@ public class DailyAttendance extends AbstractAuditedEntity {
 
     public int getBreakMinutes() {
         return breakMinutes;
+    }
+
+    public String getCalculationTimeZoneId() {
+        return calculationTimeZoneId;
+    }
+
+    public Integer getCalculationGraceMinutes() {
+        return calculationGraceMinutes;
+    }
+
+    public CalculationPolicy getCalculationPolicy() {
+        return calculationPolicy;
+    }
+
+    public Integer getCalculationBreakMinutes() {
+        return calculationBreakMinutes;
+    }
+
+    public String getScheduleName() {
+        return scheduleName;
+    }
+
+    public String getScheduleWorkingDays() {
+        return scheduleWorkingDays;
+    }
+
+    public LocalTime getScheduleStartTime() {
+        return scheduleStartTime;
+    }
+
+    public LocalTime getScheduleEndTime() {
+        return scheduleEndTime;
+    }
+
+    public Boolean getScheduleOvernight() {
+        return scheduleOvernight;
+    }
+
+    /** Captures historical calculation inputs once; later configuration changes never overwrite them. */
+    public void captureCalculationSnapshot(
+            String timeZoneId,
+            int gracePeriodMinutes,
+            CalculationPolicy policy,
+            int breakMinutes,
+            String scheduleName,
+            String workingDays,
+            LocalTime startTime,
+            LocalTime endTime,
+            boolean overnight) {
+
+        if (this.calculationTimeZoneId == null) {
+            this.calculationTimeZoneId = timeZoneId;
+        }
+        if (this.calculationGraceMinutes == null) {
+            this.calculationGraceMinutes = gracePeriodMinutes;
+        }
+        if (this.calculationPolicy == null) {
+            this.calculationPolicy = policy;
+        }
+        if (this.calculationBreakMinutes == null) {
+            this.calculationBreakMinutes = breakMinutes;
+        }
+        if (this.scheduleName == null) {
+            this.scheduleName = scheduleName;
+        }
+        if (this.scheduleWorkingDays == null) {
+            this.scheduleWorkingDays = workingDays;
+        }
+        if (this.scheduleStartTime == null) {
+            this.scheduleStartTime = startTime;
+        }
+        if (this.scheduleEndTime == null) {
+            this.scheduleEndTime = endTime;
+        }
+        if (this.scheduleOvernight == null) {
+            this.scheduleOvernight = overnight;
+        }
     }
 
     public void applyCalculation(

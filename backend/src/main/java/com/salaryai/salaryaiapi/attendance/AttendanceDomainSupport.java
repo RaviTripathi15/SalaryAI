@@ -1,5 +1,6 @@
 package com.salaryai.salaryaiapi.attendance;
 
+import com.salaryai.salaryaiapi.attendance.exception.AttendanceConflictException;
 import com.salaryai.salaryaiapi.attendance.exception.AttendanceNotFoundException;
 import com.salaryai.salaryaiapi.attendance.exception.InvalidAttendanceRequestException;
 import com.salaryai.salaryaiapi.attendance.exception.StaleAttendanceVersionException;
@@ -23,6 +24,7 @@ import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /** Shared tenant lookups, timezone handling and attendance arithmetic. */
@@ -32,6 +34,13 @@ public class AttendanceDomainSupport {
 
     private static final Set<String> DAY_CODES = Set.of(
             "MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN");
+    private static final Map<String, Integer> LOCK_SALTS = Map.of(
+            "punch", 1,
+            "assignment", 2,
+            "leave", 3,
+            "settings", 4,
+            "correction", 5);
+    private static final int LOCK_MODULUS = 1_000_000_007;
 
     private final EmployeeRepository employeeRepository;
     private final OrganizationRepository organizationRepository;
@@ -40,6 +49,7 @@ public class AttendanceDomainSupport {
     private final EmployeeScheduleAssignmentRepository assignmentRepository;
     private final LeaveTypeRepository leaveTypeRepository;
     private final AttendanceAuditRecordRepository auditRecordRepository;
+    private final AttendanceEventRepository eventRepository;
 
     public AttendanceDomainSupport(
             EmployeeRepository employeeRepository,
@@ -48,7 +58,8 @@ public class AttendanceDomainSupport {
             AttendanceScheduleRepository scheduleRepository,
             EmployeeScheduleAssignmentRepository assignmentRepository,
             LeaveTypeRepository leaveTypeRepository,
-            AttendanceAuditRecordRepository auditRecordRepository) {
+            AttendanceAuditRecordRepository auditRecordRepository,
+            AttendanceEventRepository eventRepository) {
 
         this.employeeRepository = employeeRepository;
         this.organizationRepository = organizationRepository;
@@ -57,6 +68,7 @@ public class AttendanceDomainSupport {
         this.assignmentRepository = assignmentRepository;
         this.leaveTypeRepository = leaveTypeRepository;
         this.auditRecordRepository = auditRecordRepository;
+        this.eventRepository = eventRepository;
     }
 
     /** Effective schedule for the employee on a work date. Never falls back across tenants. */
@@ -79,6 +91,14 @@ public class AttendanceDomainSupport {
             long workedMinutes,
             long lateMinutes,
             int breakMinutes) {
+    }
+
+    /** One coherent set of inputs used to calculate or recalculate a work date. */
+    public record CalculationContext(
+            ZoneId zone,
+            ScheduleWindow window,
+            int gracePeriodMinutes,
+            CalculationPolicy policy) {
     }
 
     public Organization organizationRef(Long organizationId) {
@@ -106,6 +126,27 @@ public class AttendanceDomainSupport {
         return settingsRepository.findByOrganizationId(organizationId)
                 .orElseThrow(() -> new InvalidAttendanceRequestException(
                         "Attendance settings are not configured for this organization."));
+    }
+
+    /** Transaction-scoped advisory lock namespaced by tenant and business subject. */
+    public void acquireLock(Long organizationId, String subject, long subjectId) {
+        int salt = LOCK_SALTS.getOrDefault(subject, 0);
+        int tenantKey = (int) Math.floorMod(organizationId * 31L, LOCK_MODULUS);
+        int subjectKey = (int) Math.floorMod(subjectId * 31L + salt, LOCK_MODULUS);
+        eventRepository.acquireScopedLock(tenantKey, subjectKey);
+    }
+
+    public boolean isPayrollLocked(AttendanceSettings settings, LocalDate workDate) {
+        return settings.getPayrollLockThrough() != null
+                && workDate != null
+                && !workDate.isAfter(settings.getPayrollLockThrough());
+    }
+
+    public void requirePayrollUnlocked(AttendanceSettings settings, LocalDate workDate) {
+        if (isPayrollLocked(settings, workDate)) {
+            throw new AttendanceConflictException(
+                    "Attendance for this work date is payroll locked.");
+        }
     }
 
     public AttendanceSchedule requireSchedule(Long organizationId, Long scheduleId) {
@@ -224,12 +265,17 @@ public class AttendanceDomainSupport {
      */
     public LocalDate resolveWorkDate(Instant occurredAt, ZoneId zone, ScheduleWindow window) {
         ZonedDateTime local = occurredAt.atZone(zone);
+        LocalDate date = local.toLocalDate();
+        AttendanceRequestValidator.boundedDate(date, "Work date");
         if (window.overnight()
                 && local.toLocalTime().isBefore(LocalTime.NOON)
                 && !window.startTime().isBefore(LocalTime.NOON)) {
-            return local.toLocalDate().minusDays(1);
+            if (date.isEqual(AttendanceRequestValidator.MIN_DATE)) {
+                throw new InvalidAttendanceRequestException("Work date is outside the supported range.");
+            }
+            return date.minusDays(1);
         }
-        return local.toLocalDate();
+        return date;
     }
 
     public Instant scheduledStart(LocalDate workDate, ScheduleWindow window, ZoneId zone) {
@@ -240,18 +286,92 @@ public class AttendanceDomainSupport {
         LocalDate endDate = workDate;
         if (window.endTime().isBefore(window.startTime())
                 || (window.endTime().equals(window.startTime()) && window.overnight())) {
+            if (workDate.isEqual(AttendanceRequestValidator.MAX_DATE)) {
+                throw new InvalidAttendanceRequestException("Work date is outside the supported range.");
+            }
             endDate = workDate.plusDays(1);
         }
         return endDate.atTime(window.endTime()).atZone(zone).toInstant();
     }
 
-    /** Pairs punches chronologically. Missing check-outs remain INCOMPLETE; no time is invented. */
+    public CalculationContext currentContext(
+            Long organizationId, Long employeeId, LocalDate workDate, AttendanceSettings settings) {
+        return new CalculationContext(
+                requireZone(settings.getTimeZoneId()),
+                resolveWindow(organizationId, employeeId, workDate, settings),
+                settings.getGracePeriodMinutes(),
+                settings.getCalculationPolicy());
+    }
+
+    /** Rebuilds the exact context captured on a daily row, or falls back for legacy rows. */
+    public CalculationContext contextFor(
+            DailyAttendance daily, AttendanceSettings settings) {
+
+        if (daily.getCalculationTimeZoneId() != null
+                && daily.getCalculationGraceMinutes() != null
+                && daily.getCalculationPolicy() != null
+                && daily.getCalculationBreakMinutes() != null
+                && daily.getScheduleWorkingDays() != null
+                && daily.getScheduleStartTime() != null
+                && daily.getScheduleEndTime() != null) {
+
+            ScheduleWindow window = new ScheduleWindow(
+                    daily.getScheduleName() == null ? "Organization default" : daily.getScheduleName(),
+                    daily.getScheduleStartTime(),
+                    daily.getScheduleEndTime(),
+                    daily.getCalculationBreakMinutes(),
+                    parseWorkingDays(daily.getScheduleWorkingDays()),
+                    Boolean.TRUE.equals(daily.getScheduleOvernight()),
+                    daily.getScheduleName() != null
+                            && !"Organization default".equals(daily.getScheduleName()));
+            return new CalculationContext(
+                    requireZone(daily.getCalculationTimeZoneId()),
+                    window,
+                    daily.getCalculationGraceMinutes(),
+                    daily.getCalculationPolicy());
+        }
+        return new CalculationContext(
+                requireZone(settings.getTimeZoneId()),
+                resolveWindow(daily.getOrganization().getId(), daily.getEmployee().getId(),
+                        daily.getWorkDate(), settings),
+                settings.getGracePeriodMinutes(),
+                settings.getCalculationPolicy());
+    }
+
+    public void captureSnapshot(DailyAttendance daily, CalculationContext context) {
+        daily.captureCalculationSnapshot(
+                context.zone().getId(),
+                context.gracePeriodMinutes(),
+                context.policy(),
+                context.window().breakMinutes(),
+                context.window().name(),
+                joinWorkingDays(context.window().workingDays()),
+                context.window().startTime(),
+                context.window().endTime(),
+                context.window().overnight());
+    }
+
+    private static String joinWorkingDays(Set<DayOfWeek> days) {
+        List<String> ordered = new ArrayList<>();
+        for (DayOfWeek day : DayOfWeek.values()) {
+            if (days.contains(day)) {
+                ordered.add(day.name().substring(0, 3));
+            }
+        }
+        return String.join(",", ordered);
+    }
+
+    /**
+     * Pairs punches chronologically using the captured policy. Missing
+     * check-outs remain INCOMPLETE; no time is invented.
+     */
     public CalculationResult calculate(
             List<AttendanceEvent> events,
             ScheduleWindow window,
             LocalDate workDate,
             ZoneId zone,
-            int gracePeriodMinutes) {
+            int gracePeriodMinutes,
+            CalculationPolicy policy) {
 
         List<AttendanceEvent> ordered = new ArrayList<>(events);
         ordered.sort((left, right) -> {
@@ -278,6 +398,11 @@ public class AttendanceDomainSupport {
         int pairs = 0;
 
         for (AttendanceEvent event : ordered) {
+            if (pairs > 0 && !policy.allowsMultiplePairs()) {
+                // Policies without multi-pair support (currently STANDARD) ignore
+                // extra punch pairs rather than silently rewriting the first pair.
+                break;
+            }
             if (event.getEventType() == AttendanceEventType.CHECK_IN) {
                 if (firstCheckIn == null) {
                     firstCheckIn = event.getOccurredAt();
@@ -318,6 +443,8 @@ public class AttendanceDomainSupport {
                     : AttendanceStatus.PRESENT;
         }
 
+        int deductedBreakMinutes = AttendanceRequestValidator.boundedMinutes(
+                (long) pairs * window.breakMinutes(), "Break duration");
         return new CalculationResult(
                 true,
                 status,
@@ -325,7 +452,7 @@ public class AttendanceDomainSupport {
                 lastCheckOut,
                 workedMinutes(workedSeconds),
                 lateMinutes,
-                window.breakMinutes());
+                deductedBreakMinutes);
     }
 
     private static long workedMinutes(long seconds) {
@@ -362,6 +489,11 @@ public class AttendanceDomainSupport {
         }
         if (breakMinutes < 0) {
             throw new InvalidAttendanceRequestException("Break duration must not be negative.");
+        }
+        boolean wrapsMidnight = endTime.isBefore(startTime) || endTime.equals(startTime);
+        if (overnight != wrapsMidnight) {
+            throw new InvalidAttendanceRequestException(
+                    "Overnight must match a schedule that ends at or before its start time.");
         }
     }
 

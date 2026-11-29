@@ -12,7 +12,9 @@ import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 
 /** Authorized corrections that preserve the original state in an append-only record. */
 @Service
@@ -48,26 +50,51 @@ public class AttendanceCorrectionService {
         support.validateVersion(request.expectedVersion(), daily.getVersion());
 
         AttendanceSettings settings = support.requireSettings(organizationId);
-        boolean payrollLocked = settings.getPayrollLockThrough() != null
-                && !daily.getWorkDate().isAfter(settings.getPayrollLockThrough());
-        if (payrollLocked) {
-            throw new AttendanceConflictException(
-                    "Attendance for this work date is payroll locked.");
-        }
+        boolean payrollLocked = support.isPayrollLocked(settings, daily.getWorkDate());
+        support.requirePayrollUnlocked(settings, daily.getWorkDate());
+        support.acquireLock(organizationId, "correction", daily.getEmployee().getId());
 
         AttendanceStatus previousStatus = daily.getStatus();
         Instant previousCheckIn = daily.getFirstCheckIn();
         Instant previousCheckOut = daily.getLastCheckOut();
+        Instant effectiveCheckIn = payload.checkIn() == null ? previousCheckIn : payload.checkIn();
+        Instant effectiveCheckOut = payload.checkOut() == null ? previousCheckOut : payload.checkOut();
+        validateCorrectedTimes(daily, payload, effectiveCheckIn, effectiveCheckOut);
+        if (effectiveCheckIn != null) {
+            AttendanceRequestValidator.instant(effectiveCheckIn, "Corrected check-in");
+        }
+        if (effectiveCheckOut != null) {
+            AttendanceRequestValidator.instant(effectiveCheckOut, "Corrected check-out");
+        }
+
+        // Use the inputs captured when the day was calculated. Later settings or
+        // schedule changes must not silently alter an authorized correction.
+        AttendanceDomainSupport.CalculationContext context = support.contextFor(daily, settings);
+        ZoneId zone = context.zone();
+        AttendanceDomainSupport.ScheduleWindow window = context.window();
+        int workedMinutes = daily.getWorkedMinutes();
+        int lateMinutes = daily.getLateMinutes();
+        boolean timesCorrected = payload.checkIn() != null || payload.checkOut() != null;
+        if (timesCorrected) {
+            workedMinutes = workedMinutes(
+                    effectiveCheckIn, effectiveCheckOut, window.breakMinutes());
+            lateMinutes = effectiveCheckIn == null
+                    ? 0
+                    : lateMinutes(
+                            support.scheduledStart(daily.getWorkDate(), window, zone),
+                            context.gracePeriodMinutes(),
+                            effectiveCheckIn);
+        }
 
         daily.applyCalculation(
                 request.correctedStatus(),
                 daily.getScheduledStart(),
                 daily.getScheduledEnd(),
-                payload.checkIn() == null ? daily.getFirstCheckIn() : payload.checkIn(),
-                payload.checkOut() == null ? daily.getLastCheckOut() : payload.checkOut(),
-                daily.getWorkedMinutes(),
-                daily.getLateMinutes(),
-                daily.getBreakMinutes());
+                effectiveCheckIn,
+                effectiveCheckOut,
+                workedMinutes,
+                lateMinutes,
+                timesCorrected ? window.breakMinutes() : daily.getBreakMinutes());
 
         DailyAttendance savedDaily;
         try {
@@ -90,6 +117,7 @@ public class AttendanceCorrectionService {
                 request.expectedVersion(),
                 actor,
                 payrollLocked);
+        correction.recordCalculatedValues(workedMinutes, lateMinutes);
 
         AttendanceCorrection saved = correctionRepository.saveAndFlush(correction);
         support.audit(organizationId, "ATTENDANCE_CORRECTION", saved.getId(),
@@ -121,7 +149,56 @@ public class AttendanceCorrectionService {
     private record AttendanceCorrectionPayload(Instant checkIn, Instant checkOut) {
     }
 
+    private static void validateCorrectedTimes(
+            DailyAttendance daily,
+            AttendanceCorrectionPayload payload,
+            Instant effectiveCheckIn,
+            Instant effectiveCheckOut) {
+
+        if (payload.checkIn() != null && payload.checkOut() == null
+                && daily.getLastCheckOut() != null
+                && payload.checkIn().isAfter(daily.getLastCheckOut())) {
+            throw new InvalidAttendanceRequestException(
+                    "Corrected check-in must not be after the recorded check-out.");
+        }
+        if (payload.checkOut() != null && payload.checkIn() == null
+                && daily.getFirstCheckIn() != null
+                && payload.checkOut().isBefore(daily.getFirstCheckIn())) {
+            throw new InvalidAttendanceRequestException(
+                    "Corrected check-out must not be before the recorded check-in.");
+        }
+        if (effectiveCheckIn != null && effectiveCheckOut != null
+                && effectiveCheckOut.isBefore(effectiveCheckIn)) {
+            throw new InvalidAttendanceRequestException(
+                    "Corrected check-out must not be before corrected check-in.");
+        }
+    }
+
+    private static int workedMinutes(Instant checkIn, Instant checkOut, int breakMinutes) {
+        if (checkIn == null || checkOut == null || checkOut.isBefore(checkIn)) {
+            return 0;
+        }
+        long netSeconds = Math.max(
+                0, Duration.between(checkIn, checkOut).getSeconds() - (long) breakMinutes * 60);
+        return AttendanceRequestValidator.boundedMinutes((netSeconds + 59) / 60, "Worked minutes");
+    }
+
+    private static int lateMinutes(
+            Instant scheduledStart, int gracePeriodMinutes, Instant checkIn) {
+
+        long lateSeconds = Duration.between(
+                scheduledStart.plus(Duration.ofMinutes(gracePeriodMinutes)), checkIn).getSeconds();
+        return AttendanceRequestValidator.boundedMinutes(
+                Math.max(0, (lateSeconds + 59) / 60), "Late minutes");
+    }
+
     private static AttendanceCorrectionPayload validateTimes(CorrectionRequest request) {
+        if (request.correctedCheckIn() != null) {
+            AttendanceRequestValidator.instant(request.correctedCheckIn(), "Corrected check-in");
+        }
+        if (request.correctedCheckOut() != null) {
+            AttendanceRequestValidator.instant(request.correctedCheckOut(), "Corrected check-out");
+        }
         if (request.correctedCheckIn() != null
                 && request.correctedCheckOut() != null
                 && request.correctedCheckOut().isBefore(request.correctedCheckIn())) {

@@ -25,13 +25,13 @@ public interface HolidayRepository extends JpaRepository<Holiday, Long> {
     @Query(value = """
             SELECT h FROM Holiday h
             WHERE h.organization.id = :organizationId
-              AND (:fromDate IS NULL OR h.holidayDate >= :fromDate)
-              AND (:toDate IS NULL OR h.holidayDate <= :toDate)
+              AND (CAST(:fromDate AS date) IS NULL OR h.holidayDate >= :fromDate)
+              AND (CAST(:toDate AS date) IS NULL OR h.holidayDate <= :toDate)
             """, countQuery = """
             SELECT COUNT(h) FROM Holiday h
             WHERE h.organization.id = :organizationId
-              AND (:fromDate IS NULL OR h.holidayDate >= :fromDate)
-              AND (:toDate IS NULL OR h.holidayDate <= :toDate)
+              AND (CAST(:fromDate AS date) IS NULL OR h.holidayDate >= :fromDate)
+              AND (CAST(:toDate AS date) IS NULL OR h.holidayDate <= :toDate)
             """)
     Page<Holiday> findByOrganizationIdWithFilters(
             @Param("organizationId") Long organizationId,
