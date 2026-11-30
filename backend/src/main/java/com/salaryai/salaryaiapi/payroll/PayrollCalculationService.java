@@ -11,44 +11,58 @@ import com.salaryai.salaryaiapi.attendance.HolidayRepository;
 import com.salaryai.salaryaiapi.attendance.LeaveRequest;
 import com.salaryai.salaryaiapi.attendance.LeaveRequestRepository;
 import com.salaryai.salaryaiapi.attendance.LeaveStatus;
+import com.salaryai.salaryaiapi.attendance.LeaveType;
 import com.salaryai.salaryaiapi.employee.Employee;
 import com.salaryai.salaryaiapi.employee.EmployeeRepository;
 import com.salaryai.salaryaiapi.employee.EmploymentStatus;
 import com.salaryai.salaryaiapi.payroll.exception.InvalidPayrollRequestException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 /**
  * Builds payroll figures from the authoritative Attendance module and
- * effective-dated salary configurations. Preview is read-only.
+ * effective-dated salary configurations. Preview is read-only; finalization
+ * uses pessimistic reads after the shared advisory locks have been acquired.
  */
 @Service
 @Transactional(readOnly = true)
 public class PayrollCalculationService {
 
     public static final String FORMULA_DESCRIPTION =
-            "Gross = basic salary + configured earnings; unpaid absence deduction = "
-                    + "basic salary x unpaid absence units / attendance units per month; "
-                    + "net = gross - configured deductions - unpaid absence deduction. "
+            "Each salary segment is prorated by its chargeable attendance units: "
+                    + "prorated amount = monthly amount x chargeable units / attendance units per month. "
+                    + "Gross = prorated basic salary + prorated configured earnings; "
+                    + "unpaid absence deduction = monthly basic salary x unpaid absence units / divisor; "
+                    + "net = gross - prorated configured deductions - unpaid absence deduction. "
+                    + "Employment joining days are included, deactivation days are excluded, and "
+                    + "approved paid leave is payable while approved unpaid leave is not. "
                     + "No statutory or country-specific rule is applied.";
 
-    private static final BigDecimal ONE = BigDecimal.ONE;
-    private static final BigDecimal HALF = new BigDecimal("0.5");
+    private static final BigDecimal ONE = BigDecimal.ONE.setScale(2);
+    private static final BigDecimal HALF = new BigDecimal("0.50");
     private static final BigDecimal ZERO = BigDecimal.ZERO.setScale(2);
+    private static final LocalDate OPEN_ENDED =
+            PayrollValidator.MAX_DATE.plusDays(1);
 
     private final EmployeeRepository employeeRepository;
     private final SalaryConfigurationRepository configurationRepository;
+    private final SalaryComponentRepository componentRepository;
     private final AttendanceSettingsRepository settingsRepository;
     private final DailyAttendanceRepository dailyAttendanceRepository;
     private final LeaveRequestRepository leaveRequestRepository;
@@ -58,6 +72,7 @@ public class PayrollCalculationService {
     public PayrollCalculationService(
             EmployeeRepository employeeRepository,
             SalaryConfigurationRepository configurationRepository,
+            SalaryComponentRepository componentRepository,
             AttendanceSettingsRepository settingsRepository,
             DailyAttendanceRepository dailyAttendanceRepository,
             LeaveRequestRepository leaveRequestRepository,
@@ -66,6 +81,7 @@ public class PayrollCalculationService {
 
         this.employeeRepository = employeeRepository;
         this.configurationRepository = configurationRepository;
+        this.componentRepository = componentRepository;
         this.settingsRepository = settingsRepository;
         this.dailyAttendanceRepository = dailyAttendanceRepository;
         this.leaveRequestRepository = leaveRequestRepository;
@@ -74,6 +90,26 @@ public class PayrollCalculationService {
     }
 
     public PeriodCalculation calculate(Long organizationId, int year, int month) {
+        return calculateInternal(organizationId, year, month, false);
+    }
+
+    /** Must be called only after the organization and salary-config locks are held. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public PeriodCalculation calculateForFinalization(Long organizationId, int year, int month) {
+        return calculateInternal(organizationId, year, month, true);
+    }
+
+    /** Employee ids in deterministic lock order; does not read salary configuration. */
+    public List<Long> eligibleEmployeeIds(Long organizationId, int year, int month) {
+        PayrollValidator.yearMonth(year, month);
+        YearMonth yearMonth = YearMonth.of(year, month);
+        return employmentWindows(organizationId, yearMonth.atDay(1), yearMonth.atEndOfMonth())
+                .keySet().stream().sorted().toList();
+    }
+
+    private PeriodCalculation calculateInternal(
+            Long organizationId, int year, int month, boolean forUpdate) {
+
         PayrollValidator.yearMonth(year, month);
         YearMonth yearMonth = YearMonth.of(year, month);
         LocalDate from = yearMonth.atDay(1);
@@ -83,11 +119,14 @@ public class PayrollCalculationService {
                 .orElseThrow(() -> new InvalidPayrollRequestException(
                         "Attendance settings are required before payroll can be calculated."));
 
-        List<Employee> employees = eligibleEmployees(organizationId, to);
-        List<Long> employeeIds = employees.stream().map(Employee::getId).toList();
+        Map<Long, EmploymentWindow> windows = employmentWindows(organizationId, from, to);
+        List<Employee> employees = windows.values().stream()
+                .map(EmploymentWindow::employee)
+                .sorted(Comparator.comparing(Employee::getId))
+                .toList();
 
-        Map<Long, Map<LocalDate, DailyAttendance>> dailyByEmployee =
-                new HashMap<>();
+        List<Long> employeeIds = employees.stream().map(Employee::getId).toList();
+        Map<Long, Map<LocalDate, DailyAttendance>> dailyByEmployee = new HashMap<>();
         if (!employeeIds.isEmpty()) {
             for (DailyAttendance daily : dailyAttendanceRepository
                     .findAllByOrganizationIdAndEmployeeIdInAndWorkDateBetween(
@@ -121,166 +160,489 @@ public class PayrollCalculationService {
         }
 
         List<EmployeeCalculation> calculations = new ArrayList<>();
-        for (Employee employee : employees) {
+        for (Long employeeId : employeeIds) {
+            EmploymentWindow window = windows.get(employeeId);
             calculations.add(calculateEmployee(
-                    organizationId, employee, from, to, settings,
-                    dailyByEmployee.getOrDefault(employee.getId(), Map.of()),
-                    leavesByEmployee.getOrDefault(employee.getId(), List.of()),
-                    holidays));
+                    organizationId,
+                    window.employee(),
+                    window,
+                    settings,
+                    dailyByEmployee.getOrDefault(employeeId, Map.of()),
+                    leavesByEmployee.getOrDefault(employeeId, List.of()),
+                    holidays,
+                    forUpdate));
         }
 
         return new PeriodCalculation(
-                year, month, lockThrough, employees.size(),
+                year, month, lockThrough, calculations.size(),
                 List.copyOf(calculations), List.copyOf(periodWarnings));
     }
 
     private EmployeeCalculation calculateEmployee(
             Long organizationId,
             Employee employee,
-            LocalDate from,
-            LocalDate to,
+            EmploymentWindow window,
             AttendanceSettings settings,
             Map<LocalDate, DailyAttendance> dailyRecords,
             List<LeaveRequest> approvedLeaves,
-            Set<LocalDate> holidays) {
+            Set<LocalDate> holidays,
+            boolean forUpdate) {
 
-        List<String> errors = new ArrayList<>();
-        List<SalaryConfiguration> configurations = configurationRepository
-                .findAllByOrganizationIdAndEmployeeIdOrderByEffectiveFromDesc(
-                        organizationId, employee.getId())
-                .stream()
-                .filter(SalaryConfiguration::isActive)
-                .filter(config -> !config.getEffectiveFrom().isAfter(from)
-                        && (config.getEffectiveTo() == null || !config.getEffectiveTo().isBefore(to)))
-                .toList();
-
-        if (configurations.isEmpty()) {
-            errors.add("MISSING_SALARY_CONFIGURATION");
-        } else if (configurations.size() > 1) {
-            errors.add("OVERLAPPING_SALARY_CONFIGURATION");
-        }
-
+        Set<String> errors = new LinkedHashSet<>();
+        Set<String> warnings = new LinkedHashSet<>();
         Map<AttendanceStatus, Long> statusCounts = new EnumMap<>(AttendanceStatus.class);
         BigDecimal payable = ZERO;
         BigDecimal unpaid = ZERO;
-        int missingRecords = 0;
+        BigDecimal paidLeave = ZERO;
+        BigDecimal unpaidLeave = ZERO;
 
-        for (LocalDate date = from; !date.isAfter(to); date = date.plusDays(1)) {
-            AttendanceStatus status;
+        Map<LocalDate, List<LeaveRequest>> leavesByDate = new HashMap<>();
+        for (LeaveRequest leave : approvedLeaves) {
+            for (LocalDate date = leave.getStartDate();
+                 !date.isAfter(leave.getEndDate()); date = date.plusDays(1)) {
+                if (window.contains(date)) {
+                    leavesByDate.computeIfAbsent(date, ignored -> new ArrayList<>()).add(leave);
+                }
+            }
+        }
+
+        List<SalaryConfiguration> configurations = loadConfigurations(
+                organizationId, employee.getId(), window, forUpdate);
+        Map<Long, List<SalaryComponent>> componentsByConfiguration = loadComponents(
+                organizationId, configurations, forUpdate);
+        List<MutableSegment> mutableSegments = buildSegments(
+                window, configurations, componentsByConfiguration, errors, warnings);
+
+        LocalDate date = window.fromInclusive();
+        while (date.isBefore(window.toExclusive())) {
             DailyAttendance daily = dailyRecords.get(date);
+            // Daily rows carry their own schedule snapshot; synthesized dates use
+            // the organization schedule effective at calculation time.
+            boolean workingDay = daily != null
+                    ? domainSupport.contextFor(daily, settings)
+                            .window().workingDays().contains(date.getDayOfWeek())
+                    : domainSupport.resolveWindow(organizationId, employee.getId(), date, settings)
+                            .workingDays().contains(date.getDayOfWeek());
+            List<LeaveRequest> dayLeaves = leavesByDate.getOrDefault(date, List.of());
+            boolean holiday = holidays.contains(date);
+
+            AttendanceStatus status;
+            BigDecimal dayPayable = ZERO;
+            BigDecimal dayUnpaid = ZERO;
+            BigDecimal dayPaidLeave = ZERO;
+            BigDecimal dayUnpaidLeave = ZERO;
+
             if (daily != null) {
                 status = daily.getStatus();
-            } else {
-                boolean workingDay = domainSupport
-                        .resolveWindow(organizationId, employee.getId(), date, settings)
-                        .workingDays()
-                        .contains(date.getDayOfWeek());
-                if (!workingDay) {
-                    status = AttendanceStatus.WEEK_OFF;
-                } else if (holidays.contains(date)) {
-                    status = AttendanceStatus.HOLIDAY;
-                } else if (covers(approvedLeaves, date)) {
-                    status = AttendanceStatus.ON_LEAVE;
-                } else {
-                    status = AttendanceStatus.ABSENT;
-                    missingRecords++;
+                switch (status) {
+                    case PRESENT, LATE -> dayPayable = ONE;
+                    case HALF_DAY -> {
+                        dayPayable = HALF;
+                        dayUnpaid = HALF;
+                    }
+                    case ABSENT -> dayUnpaid = ONE;
+                    case INCOMPLETE -> {
+                        dayUnpaid = ONE;
+                        errors.add("INCOMPLETE_ATTENDANCE_RECORDS");
+                    }
+                    case HOLIDAY -> {
+                        if (workingDay) {
+                            dayPayable = ONE;
+                        }
+                    }
+                    case WEEK_OFF -> {
+                        // Outside the monthly attendance-unit divisor.
+                    }
+                    case ON_LEAVE -> {
+                        if (dayLeaves.size() != 1) {
+                            errors.add(dayLeaves.isEmpty()
+                                    ? "ON_LEAVE_WITHOUT_APPROVED_LEAVE"
+                                    : "CONFLICTING_APPROVED_LEAVES");
+                            if (workingDay) {
+                                dayUnpaid = ONE;
+                            }
+                        }
+                        if (workingDay && dayLeaves.size() == 1) {
+                            LeaveType leaveType = dayLeaves.get(0).getLeaveType();
+                            if (leaveType != null && Boolean.TRUE.equals(leaveType.isPaid())) {
+                                dayPayable = ONE;
+                                dayPaidLeave = ONE;
+                            } else {
+                                dayUnpaid = ONE;
+                                dayUnpaidLeave = ONE;
+                            }
+                        }
+                    }
+                    default -> throw new IllegalStateException(
+                            "Unhandled attendance status: " + status);
                 }
+            } else if (holiday) {
+                status = AttendanceStatus.HOLIDAY;
+                if (workingDay) {
+                    dayPayable = ONE;
+                }
+            } else if (!dayLeaves.isEmpty() && workingDay) {
+                status = AttendanceStatus.ON_LEAVE;
+                if (dayLeaves.size() == 1) {
+                    LeaveType leaveType = dayLeaves.get(0).getLeaveType();
+                    if (leaveType != null && Boolean.TRUE.equals(leaveType.isPaid())) {
+                        dayPayable = ONE;
+                        dayPaidLeave = ONE;
+                    } else {
+                        dayUnpaid = ONE;
+                        dayUnpaidLeave = ONE;
+                    }
+                } else {
+                    errors.add("CONFLICTING_APPROVED_LEAVES");
+                    dayUnpaid = ONE;
+                }
+            } else if (workingDay) {
+                status = AttendanceStatus.ABSENT;
+                dayUnpaid = ONE;
+                errors.add("MISSING_DAILY_ATTENDANCE_RECORDS");
+            } else {
+                status = AttendanceStatus.WEEK_OFF;
+            }
+
+            for (MutableSegment segment : mutableSegments) {
+                if (!segment.contains(date)) {
+                    continue;
+                }
+                segment.payableUnits = segment.payableUnits.add(dayPayable);
+                segment.unpaidAbsenceUnits = segment.unpaidAbsenceUnits.add(dayUnpaid);
+                segment.chargeableUnits = segment.chargeableUnits.add(
+                        dayPayable.add(dayUnpaid));
+                segment.paidLeaveUnits = segment.paidLeaveUnits.add(dayPaidLeave);
+                segment.unpaidLeaveUnits = segment.unpaidLeaveUnits.add(dayUnpaidLeave);
             }
 
             statusCounts.merge(status, 1L, Long::sum);
-            switch (status) {
-                case PRESENT, LATE -> payable = payable.add(ONE);
-                case HALF_DAY -> {
-                    payable = payable.add(HALF);
-                    unpaid = unpaid.add(HALF);
-                }
-                case ABSENT, INCOMPLETE -> unpaid = unpaid.add(ONE);
-                case ON_LEAVE, HOLIDAY -> {
-                    // Approved leave and holidays on working days remain payable.
-                    payable = payable.add(ONE);
-                }
-                case WEEK_OFF -> {
-                    // Weekends are outside the monthly attendance-unit divisor.
-                }
-                default -> throw new IllegalStateException("Unhandled attendance status: " + status);
+            payable = payable.add(dayPayable);
+            unpaid = unpaid.add(dayUnpaid);
+            paidLeave = paidLeave.add(dayPaidLeave);
+            unpaidLeave = unpaidLeave.add(dayUnpaidLeave);
+            date = date.plusDays(1);
+        }
+
+        if (unpaidLeave.signum() > 0) {
+            warnings.add("UNPAID_LEAVE_DEDUCTED");
+        }
+
+        List<SalarySegment> segments = new ArrayList<>();
+        List<PayrollCalculator.Result> results = new ArrayList<>();
+        List<PayrollCalculator.Component> earnings = new ArrayList<>();
+        List<PayrollCalculator.Component> deductions = new ArrayList<>();
+        for (MutableSegment mutable : mutableSegments) {
+            List<PayrollCalculator.Component> segmentEarnings =
+                    proratedComponents(mutable.monthlyEarnings, mutable.chargeableUnits,
+                            mutable.configuration.getAttendanceUnitsPerMonth());
+            List<PayrollCalculator.Component> segmentDeductions =
+                    proratedComponents(mutable.monthlyDeductions, mutable.chargeableUnits,
+                            mutable.configuration.getAttendanceUnitsPerMonth());
+            PayrollCalculator.Result result;
+            try {
+                result = PayrollCalculator.calculateProrated(new PayrollCalculator.SegmentInput(
+                        mutable.configuration.getBasicSalary(),
+                        mutable.configuration.getAttendanceUnitsPerMonth(),
+                        mutable.chargeableUnits,
+                        mutable.payableUnits,
+                        mutable.unpaidAbsenceUnits,
+                        mutable.monthlyEarnings,
+                        mutable.monthlyDeductions));
+            } catch (IllegalArgumentException exception) {
+                mutable.errors.add("INVALID_PAYROLL_UNITS");
+                result = new PayrollCalculator.Result(
+                        ZERO, ZERO, ZERO, ZERO, ZERO, ZERO, List.of());
             }
+            promoteResultWarnings(mutable.warnings, mutable.errors, result);
+            checkStoredAmounts(mutable.errors, result);
+
+            segments.add(new SalarySegment(
+                    mutable.sequence, mutable.fromInclusive, mutable.toExclusive,
+                    mutable.configuration, mutable.configurationVersion,
+                    mutable.chargeableUnits, mutable.payableUnits, mutable.unpaidAbsenceUnits,
+                    mutable.paidLeaveUnits, mutable.unpaidLeaveUnits,
+                    result, segmentEarnings, segmentDeductions,
+                    List.copyOf(new LinkedHashSet<>(mutable.warnings)),
+                    List.copyOf(new LinkedHashSet<>(mutable.errors))));
+            results.add(result);
+            earnings.addAll(segmentEarnings);
+            deductions.addAll(segmentDeductions);
+            warnings.addAll(mutable.warnings);
+            errors.addAll(mutable.errors);
         }
 
-        List<String> warnings = new ArrayList<>();
-        if (missingRecords > 0) {
-            warnings.add("MISSING_DAILY_ATTENDANCE_RECORDS");
-        }
-
-        List<PayrollCalculator.Component> earnings = List.of();
-        List<PayrollCalculator.Component> deductions = List.of();
-        PayrollCalculator.Result result = new PayrollCalculator.Result(
-                ZERO, ZERO, ZERO, ZERO, ZERO, ZERO, List.of());
-
-        if (configurations.size() == 1) {
-            SalaryConfiguration configuration = configurations.get(0);
-            earnings = components(configuration, SalaryComponentType.EARNING);
-            deductions = components(configuration, SalaryComponentType.DEDUCTION);
-            result = PayrollCalculator.calculate(new PayrollCalculator.Input(
-                    configuration.getBasicSalary(),
-                    configuration.getAttendanceUnitsPerMonth(),
-                    payable,
-                    unpaid,
-                    earnings,
-                    deductions));
-            warnings.addAll(result.warnings());
-        }
+        PayrollCalculator.Result aggregate =
+                PayrollCalculator.sum(results, List.copyOf(mutableDayWarnings(errors, warnings)));
+        SalaryConfiguration primary = segments.isEmpty() ? null : segments.get(0).configuration();
 
         return new EmployeeCalculation(
                 employee,
-                configurations.size() == 1 ? configurations.get(0) : null,
-                payable,
-                unpaid,
-                result,
-                earnings,
-                deductions,
-                statusNames(statusCounts),
-                List.copyOf(warnings),
-                List.copyOf(errors));
+                primary,
+                window,
+                List.copyOf(segments),
+                payable.setScale(2),
+                unpaid.setScale(2),
+                paidLeave.setScale(2),
+                unpaidLeave.setScale(2),
+                aggregate,
+                List.copyOf(earnings),
+                List.copyOf(deductions),
+                statusCountsByName(statusCounts),
+                List.copyOf(new LinkedHashSet<>(warnings)),
+                List.copyOf(new LinkedHashSet<>(errors)));
     }
 
-    private List<Employee> eligibleEmployees(Long organizationId, LocalDate monthEnd) {
-        List<Employee> employees = employeeRepository.findAllByOrganizationId(organizationId)
-                .stream()
-                .filter(employee -> employee.getEmploymentStatus() == EmploymentStatus.ACTIVE)
-                .filter(employee -> !employee.getJoiningDate().isAfter(monthEnd))
-                .filter(employee -> employee.getDeactivatedAt() == null
-                        || employee.getDeactivatedAt().toLocalDate().isAfter(monthEnd))
-                .sorted((left, right) -> left.getEmployeeCode()
-                        .compareToIgnoreCase(right.getEmployeeCode()))
-                .toList();
+    private List<SalaryConfiguration> loadConfigurations(
+            Long organizationId,
+            Long employeeId,
+            EmploymentWindow window,
+            boolean forUpdate) {
 
-        if (employees.size() > PayrollValidator.MAX_EMPLOYEES_PER_PERIOD) {
+        LocalDate from = window.fromInclusive();
+        LocalDate to = window.toExclusive().minusDays(1);
+        if (forUpdate) {
+            return configurationRepository.findActiveCoveringForUpdate(
+                    organizationId, employeeId, from, to);
+        }
+        return configurationRepository
+                .findAllByOrganizationIdAndEmployeeIdOrderByEffectiveFromDesc(
+                        organizationId, employeeId)
+                .stream()
+                .filter(SalaryConfiguration::isActive)
+                .filter(config -> !config.getEffectiveFrom().isAfter(to))
+                .filter(config -> config.getEffectiveTo() == null
+                        || !config.getEffectiveTo().isBefore(from))
+                .sorted(Comparator.comparing(SalaryConfiguration::getEffectiveFrom)
+                        .thenComparing(SalaryConfiguration::getId))
+                .toList();
+    }
+
+    private Map<Long, List<SalaryComponent>> loadComponents(
+            Long organizationId, List<SalaryConfiguration> configurations, boolean forUpdate) {
+
+        List<Long> configurationIds = configurations.stream()
+                .map(SalaryConfiguration::getId)
+                .distinct()
+                .sorted()
+                .toList();
+        if (configurationIds.isEmpty()) {
+            return Map.of();
+        }
+        List<SalaryComponent> components = forUpdate
+                ? componentRepository.findByConfigurationIdsInOrderForUpdate(
+                        organizationId, configurationIds)
+                : componentRepository.findByConfigurationIdsInOrder(
+                        organizationId, configurationIds);
+
+        Map<Long, List<SalaryComponent>> result = new LinkedHashMap<>();
+        for (SalaryComponent component : components) {
+            result.computeIfAbsent(component.getConfiguration().getId(), ignored -> new ArrayList<>())
+                    .add(component);
+        }
+        return result;
+    }
+
+    private List<MutableSegment> buildSegments(
+            EmploymentWindow window,
+            List<SalaryConfiguration> configurations,
+            Map<Long, List<SalaryComponent>> componentsByConfiguration,
+            Set<String> errors,
+            Set<String> warnings) {
+
+        if (configurations.isEmpty()) {
+            errors.add("MISSING_SALARY_CONFIGURATION");
+            return List.of();
+        }
+
+        String currency = configurations.get(0).getCurrency();
+        for (SalaryConfiguration configuration : configurations) {
+            if (!currency.equals(configuration.getCurrency())) {
+                errors.add("INCONSISTENT_CURRENCY");
+            }
+            for (SalaryComponent component :
+                    componentsByConfiguration.getOrDefault(configuration.getId(), List.of())) {
+                if (component.getAmount() == null || component.getAmount().signum() < 0) {
+                    errors.add("INVALID_SALARY_COMPONENT_AMOUNT");
+                }
+                if (component.getAmount() != null
+                        && component.getAmount().compareTo(PayrollCalculator.MAX_DATABASE_MONEY) > 0) {
+                    errors.add("AMOUNT_OVERFLOW");
+                }
+            }
+        }
+
+        LocalDate cursor = window.fromInclusive();
+        List<MutableSegment> segments = new ArrayList<>();
+        int sequence = 1;
+        for (SalaryConfiguration configuration : configurations) {
+            LocalDate segmentFrom = max(window.fromInclusive(), configuration.getEffectiveFrom());
+            LocalDate configurationEnd = configuration.getEffectiveTo() == null
+                    ? OPEN_ENDED : configuration.getEffectiveTo().plusDays(1);
+            LocalDate segmentToExclusive = min(window.toExclusive(), configurationEnd);
+            if (!segmentFrom.isBefore(segmentToExclusive)) {
+                continue;
+            }
+            if (segmentFrom.isAfter(cursor)) {
+                errors.add("SALARY_CONFIGURATION_GAP");
+            } else if (segmentFrom.isBefore(cursor)) {
+                errors.add("OVERLAPPING_SALARY_CONFIGURATION");
+            }
+            List<SalaryComponent> components =
+                    componentsByConfiguration.getOrDefault(configuration.getId(), List.of());
+            segments.add(new MutableSegment(
+                    sequence++, segmentFrom, segmentToExclusive, configuration,
+                    configuration.getVersion() == null ? 0L : configuration.getVersion(),
+                    components.stream()
+                            .filter(component -> component.getType() == SalaryComponentType.EARNING)
+                            .map(component -> new PayrollCalculator.Component(
+                                    component.getName(), component.getAmount()))
+                            .toList(),
+                    components.stream()
+                            .filter(component -> component.getType() == SalaryComponentType.DEDUCTION)
+                            .map(component -> new PayrollCalculator.Component(
+                                    component.getName(), component.getAmount()))
+                            .toList()));
+            cursor = max(cursor, segmentToExclusive);
+        }
+        if (cursor.isBefore(window.toExclusive())) {
+            errors.add("SALARY_CONFIGURATION_GAP");
+        }
+        return segments;
+    }
+
+    private List<PayrollCalculator.Component> proratedComponents(
+            List<PayrollCalculator.Component> monthlyComponents,
+            BigDecimal chargeableUnits,
+            int divisor) {
+
+        List<PayrollCalculator.Component> result = new ArrayList<>();
+        for (PayrollCalculator.Component component : monthlyComponents) {
+            BigDecimal amount = component.amount() == null
+                    ? ZERO : PayrollCalculator.money(component.amount());
+            BigDecimal prorated = amount.multiply(chargeableUnits)
+                    .divide(BigDecimal.valueOf(divisor), 2, RoundingMode.HALF_UP)
+                    .setScale(2);
+            result.add(new PayrollCalculator.Component(component.name(), prorated));
+        }
+        return List.copyOf(result);
+    }
+
+    private static void promoteResultWarnings(
+            Set<String> warnings, Set<String> errors, PayrollCalculator.Result result) {
+
+        for (String warning : result.warnings()) {
+            if ("PAYABLE_UNITS_EXCEED_DIVISOR".equals(warning)) {
+                warnings.add(warning);
+            } else {
+                errors.add(warning);
+            }
+        }
+    }
+
+    private static void checkStoredAmounts(
+            Set<String> errors, PayrollCalculator.Result result) {
+
+        BigDecimal[] amounts = {
+                result.basicSalary(), result.totalEarnings(), result.grossEarnings(),
+                result.unpaidAbsenceDeduction(), result.totalDeductions(), result.netPayable()
+        };
+        for (BigDecimal amount : amounts) {
+            if (amount == null || amount.abs().compareTo(PayrollCalculator.MAX_DATABASE_MONEY) > 0) {
+                errors.add("AMOUNT_OVERFLOW");
+            }
+        }
+    }
+
+    private static List<String> mutableDayWarnings(Set<String> errors, Set<String> warnings) {
+        // Segment warnings are already merged into the employee warning set.
+        return warnings.stream()
+                .filter(warning -> !errors.contains(warning))
+                .toList();
+    }
+
+    private static Map<String, Long> statusCountsByName(
+            Map<AttendanceStatus, Long> statusCounts) {
+
+        Map<String, Long> result = new LinkedHashMap<>();
+        for (Map.Entry<AttendanceStatus, Long> entry : statusCounts.entrySet()) {
+            result.put(entry.getKey().name(), entry.getValue());
+        }
+        return Map.copyOf(result);
+    }
+
+    private Map<Long, EmploymentWindow> employmentWindows(
+            Long organizationId, LocalDate monthStart, LocalDate monthEnd) {
+
+        Map<Long, EmploymentWindow> result = new LinkedHashMap<>();
+        for (Employee employee : employeeRepository.findAllByOrganizationId(organizationId)) {
+            EmploymentWindow window = employmentWindow(employee, monthStart, monthEnd);
+            if (window != null) {
+                result.put(employee.getId(), window);
+            }
+        }
+        if (result.size() > PayrollValidator.MAX_EMPLOYEES_PER_PERIOD) {
             throw new InvalidPayrollRequestException(
                     "Payroll periods support at most "
                             + PayrollValidator.MAX_EMPLOYEES_PER_PERIOD + " employees.");
         }
-        return employees;
+        return result;
     }
 
-    private static Map<String, Long> statusNames(Map<AttendanceStatus, Long> counts) {
-        Map<String, Long> result = new HashMap<>();
-        counts.forEach((status, count) -> result.put(status.name(), count));
-        return Map.copyOf(result);
+    private static EmploymentWindow employmentWindow(
+            Employee employee, LocalDate monthStart, LocalDate monthEnd) {
+
+        if (employee.getEmploymentStatus() != EmploymentStatus.ACTIVE
+                && employee.getDeactivatedAt() == null) {
+            return null;
+        }
+        LocalDate from = employee.getJoiningDate() == null
+                ? monthStart : max(monthStart, employee.getJoiningDate());
+        LocalDate toExclusive = monthEnd.plusDays(1);
+        if (employee.getDeactivatedAt() != null) {
+            toExclusive = min(toExclusive, employee.getDeactivatedAt().toLocalDate());
+        }
+        if (!from.isBefore(toExclusive)) {
+            return null;
+        }
+        return new EmploymentWindow(employee, from, toExclusive);
     }
 
-    private static boolean covers(List<LeaveRequest> leaves, LocalDate date) {
-        return leaves.stream().anyMatch(leave -> !leave.getStartDate().isAfter(date)
-                && !leave.getEndDate().isBefore(date));
+    private static LocalDate max(LocalDate left, LocalDate right) {
+        return left.isAfter(right) ? left : right;
     }
 
-    private static List<PayrollCalculator.Component> components(
-            SalaryConfiguration configuration, SalaryComponentType type) {
+    private static LocalDate min(LocalDate left, LocalDate right) {
+        return left.isBefore(right) ? left : right;
+    }
 
-        return configuration.getComponents().stream()
-                .filter(component -> component.getType() == type)
-                .map(component -> new PayrollCalculator.Component(
-                        component.getName(), component.getAmount()))
-                .toList();
+    /** Inclusive start and exclusive end of an employee's payable service in a month. */
+    public record EmploymentWindow(
+            Employee employee,
+            LocalDate fromInclusive,
+            LocalDate toExclusive) {
+
+        public boolean contains(LocalDate date) {
+            return !date.isBefore(fromInclusive) && date.isBefore(toExclusive);
+        }
+    }
+
+    public record SalarySegment(
+            int sequence,
+            LocalDate fromInclusive,
+            LocalDate toExclusive,
+            SalaryConfiguration configuration,
+            long configurationVersion,
+            BigDecimal chargeableUnits,
+            BigDecimal payableUnits,
+            BigDecimal unpaidAbsenceUnits,
+            BigDecimal paidLeaveUnits,
+            BigDecimal unpaidLeaveUnits,
+            PayrollCalculator.Result result,
+            List<PayrollCalculator.Component> earnings,
+            List<PayrollCalculator.Component> deductions,
+            List<String> warnings,
+            List<String> errors) {
     }
 
     public record PeriodCalculation(
@@ -299,13 +661,56 @@ public class PayrollCalculationService {
     public record EmployeeCalculation(
             Employee employee,
             SalaryConfiguration configuration,
+            EmploymentWindow employmentWindow,
+            List<SalarySegment> segments,
             BigDecimal payableUnits,
             BigDecimal unpaidAbsenceUnits,
+            BigDecimal paidLeaveUnits,
+            BigDecimal unpaidLeaveUnits,
             PayrollCalculator.Result result,
             List<PayrollCalculator.Component> earnings,
             List<PayrollCalculator.Component> deductions,
             Map<String, Long> statusCounts,
             List<String> warnings,
             List<String> errors) {
+    }
+
+    private static final class MutableSegment {
+        private final int sequence;
+        private final LocalDate fromInclusive;
+        private final LocalDate toExclusive;
+        private final SalaryConfiguration configuration;
+        private final long configurationVersion;
+        private final List<PayrollCalculator.Component> monthlyEarnings;
+        private final List<PayrollCalculator.Component> monthlyDeductions;
+        private final Set<String> warnings = new LinkedHashSet<>();
+        private final Set<String> errors = new LinkedHashSet<>();
+        private BigDecimal chargeableUnits = ZERO;
+        private BigDecimal payableUnits = ZERO;
+        private BigDecimal unpaidAbsenceUnits = ZERO;
+        private BigDecimal paidLeaveUnits = ZERO;
+        private BigDecimal unpaidLeaveUnits = ZERO;
+
+        private MutableSegment(
+                int sequence,
+                LocalDate fromInclusive,
+                LocalDate toExclusive,
+                SalaryConfiguration configuration,
+                long configurationVersion,
+                List<PayrollCalculator.Component> monthlyEarnings,
+                List<PayrollCalculator.Component> monthlyDeductions) {
+
+            this.sequence = sequence;
+            this.fromInclusive = fromInclusive;
+            this.toExclusive = toExclusive;
+            this.configuration = configuration;
+            this.configurationVersion = configurationVersion;
+            this.monthlyEarnings = monthlyEarnings;
+            this.monthlyDeductions = monthlyDeductions;
+        }
+
+        private boolean contains(LocalDate date) {
+            return !date.isBefore(fromInclusive) && date.isBefore(toExclusive);
+        }
     }
 }

@@ -1,6 +1,7 @@
 package com.salaryai.salaryaiapi.payroll;
 
 import com.salaryai.salaryaiapi.attendance.AttendanceSettingsRepository;
+import com.salaryai.salaryaiapi.attendance.DailyAttendanceRepository;
 import com.salaryai.salaryaiapi.employee.EmployeeRepository;
 import com.salaryai.salaryaiapi.organization.Organization;
 import com.salaryai.salaryaiapi.organization.OrganizationRepository;
@@ -36,6 +37,9 @@ class PayrollFinalizationConcurrencyTest {
     private AttendanceSettingsRepository attendanceSettingsRepository;
 
     @Autowired
+    private DailyAttendanceRepository dailyAttendanceRepository;
+
+    @Autowired
     private SalaryConfigurationRepository salaryConfigurationRepository;
 
     @Autowired
@@ -60,6 +64,8 @@ class PayrollFinalizationConcurrencyTest {
         PayrollTestFixtures.salaryConfiguration(
                 salaryConfigurationRepository, organization, employee,
                 new BigDecimal("10000.00"), 22);
+        PayrollTestFixtures.workingDayAttendance(
+                dailyAttendanceRepository, organization, employee);
 
         PayrollPeriodRequest request = new PayrollPeriodRequest(
                 PayrollTestFixtures.YEAR, PayrollTestFixtures.MONTH);

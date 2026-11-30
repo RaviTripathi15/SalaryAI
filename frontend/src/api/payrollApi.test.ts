@@ -6,6 +6,7 @@ import {
   samplePeriod,
   samplePreview,
   sampleRecord,
+  sampleSegment,
   payrollPage,
 } from '../test/payrollTestUtils'
 
@@ -125,6 +126,37 @@ describe('payrollApi read requests', () => {
     const abortError = new DOMException('Aborted', 'AbortError')
     fetchMock.mockRejectedValue(abortError)
     await expect(api.getPayrollRecord(60)).rejects.toBe(abortError)
+  })
+
+  it('accepts payroll records with leave units and salary segments', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(sampleRecord))
+    const record = await api.getPayrollRecord(60)
+
+    expect(record.formulaVersion).toBe('2.0')
+    expect(record.paidLeaveUnits).toBe('0.00')
+    expect(record.unpaidLeaveUnits).toBe('0.00')
+    expect(record.segments).toEqual([sampleSegment])
+  })
+
+  it('rejects payroll records with a malformed salary segment', async () => {
+    const malformed = {
+      ...sampleRecord,
+      segments: [{ ...sampleSegment, paidLeaveUnits: 'not-a-decimal' }],
+    }
+    fetchMock
+      .mockResolvedValueOnce(jsonResponse(malformed))
+      .mockResolvedValueOnce(jsonResponse(payrollPage([malformed])))
+
+    await expectApiError(
+      api.getPayrollRecord(60),
+      200,
+      'Unable to load payroll information. Please try again.',
+    )
+    await expectApiError(
+      api.listPayrollRecords(50, { page: 0, size: 20 }),
+      200,
+      'Unable to load payroll information. Please try again.',
+    )
   })
 })
 
@@ -267,6 +299,71 @@ describe('payrollApi error handling', () => {
       api.getSalaryConfiguration(30),
       200,
       'Unable to load payroll information. Please try again.',
+    )
+  })
+
+  it.each([
+    {
+      operation: 'finalize',
+      status: 400,
+      message:
+        'Payroll period contains employees with blocking validation errors. Review the preview before finalizing.',
+    },
+    {
+      operation: 'finalize',
+      status: 409,
+      message: 'Finalized payroll periods cannot be changed.',
+    },
+    {
+      operation: 'save config',
+      status: 400,
+      message: 'Basic salary exceeds supported precision.',
+    },
+    {
+      operation: 'save config',
+      status: 400,
+      message: 'Component amount exceeds supported precision.',
+    },
+    {
+      operation: 'save config',
+      status: 409,
+      message: 'Salary configuration coverage must be continuous for the period.',
+    },
+    {
+      operation: 'save config',
+      status: 409,
+      message: 'Salary configuration changed. Please reload and retry.',
+    },
+  ])('surfaces safe $status message for $operation', async ({ operation, status, message }) => {
+    fetchMock.mockResolvedValueOnce(jsonResponse({ error: message }, status))
+
+    await expectApiError(
+      operation === 'finalize'
+        ? api.finalizePayrollPeriod({ year: 2026, month: 6 })
+        : api.createSalaryConfiguration(configRequest),
+      status,
+      message,
+    )
+  })
+
+  it('hides unknown finalize and save-configuration details behind operation fallbacks', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        jsonResponse({ error: 'db host=secret for finalize' }, 400),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({ error: 'db host=secret for config' }, 409),
+      )
+
+    await expectApiError(
+      api.finalizePayrollPeriod({ year: 2026, month: 6 }),
+      400,
+      'Unable to finalize the payroll period. Please try again.',
+    )
+    await expectApiError(
+      api.createSalaryConfiguration(configRequest),
+      409,
+      'Unable to save the salary configuration. Please try again.',
     )
   })
 })

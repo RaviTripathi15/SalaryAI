@@ -16,6 +16,8 @@ public interface OrganizationRepository
 
     boolean existsByEmailIgnoreCase(String email);
 
+    boolean existsByEmailIgnoreCaseAndIdNot(String email, Long id);
+
     Optional<Organization> findByEmail(String email);
 
     Optional<Organization> findByEmailIgnoreCase(String email);

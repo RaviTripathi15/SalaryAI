@@ -81,7 +81,11 @@ public final class PayrollValidator {
         if (value.scale() > 2) {
             throw new InvalidPayrollRequestException(field + " must have at most two decimal places.");
         }
-        return value.setScale(2, RoundingMode.UNNECESSARY);
+        BigDecimal scaled = value.setScale(2, RoundingMode.UNNECESSARY);
+        if (scaled.abs().compareTo(PayrollCalculator.MAX_DATABASE_MONEY) > 0) {
+            throw new InvalidPayrollRequestException(field + " exceeds supported precision.");
+        }
+        return scaled;
     }
 
     public static int attendanceUnitsPerMonth(int value) {

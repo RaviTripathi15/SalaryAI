@@ -1,29 +1,42 @@
 package com.salaryai.salaryaiapi.payroll;
 
-import jakarta.persistence.EntityManager;
+import com.salaryai.salaryaiapi.lock.BusinessLockService;
+import com.salaryai.salaryaiapi.lock.BusinessLockService.Resource;
 import org.springframework.stereotype.Repository;
 
-/** Transaction-scoped advisory locks used to serialize payroll writes. */
+/**
+ * Payroll-facing facade over the shared advisory-lock protocol.
+ *
+ * <p>Every method here acquires locks in hierarchy order: organization freeze,
+ * then period, then salary configuration. Callers must not acquire a lower-level
+ * payroll lock before calling these methods.</p>
+ */
 @Repository
 public class PayrollLockRepository {
 
-    private final EntityManager entityManager;
+    private final BusinessLockService locks;
 
-    public PayrollLockRepository(EntityManager entityManager) {
-        this.entityManager = entityManager;
+    public PayrollLockRepository(BusinessLockService locks) {
+        this.locks = locks;
     }
 
-    public void acquire(String scope, Long organizationId, Long subjectId) {
-        entityManager.createNativeQuery("SELECT pg_advisory_xact_lock(:lockKey)")
-                .setParameter("lockKey", key(scope, organizationId, subjectId))
-                .getSingleResult();
+    public void acquireFinalization(Long organizationId) {
+        locks.acquireOrganizationGovernance(organizationId, true);
     }
 
-    static long key(String scope, Long organizationId, Long subjectId) {
-        long base = scope.hashCode() * 1_000_003L;
-        base += organizationId == null ? 0L : organizationId;
-        base *= 1_000_003L;
-        base += subjectId == null ? 0L : subjectId;
-        return base;
+    public void acquirePayrollMutation(Long organizationId) {
+        locks.acquireOrganizationGovernance(organizationId, false);
+    }
+
+    public void acquirePeriod(Long organizationId, int year, int month) {
+        locks.acquirePeriod(organizationId, year, month);
+    }
+
+    public void acquireSalaryConfiguration(Long organizationId, Long employeeId) {
+        locks.acquireConfiguration(organizationId, Resource.SALARY_CONFIG, employeeId);
+    }
+
+    public void acquireSettings(Long organizationId) {
+        locks.acquireConfiguration(organizationId, Resource.SETTINGS, organizationId);
     }
 }

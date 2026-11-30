@@ -29,6 +29,8 @@ public class HolidayService {
 
     public HolidayResponse create(Long organizationId, String actor, HolidayRequest request) {
         validate(request);
+        support.acquireOrganizationFreeze(organizationId, false);
+        support.acquireLock(organizationId, "holiday", holidayLockKey(request.holidayDate()));
         support.requirePayrollUnlocked(
                 support.requireSettings(organizationId), request.holidayDate());
         if (holidayRepository.findByOrganizationIdAndHolidayDate(
@@ -50,9 +52,12 @@ public class HolidayService {
     public HolidayResponse update(
             Long organizationId, Long holidayId, String actor, HolidayRequest request) {
 
-        Holiday holiday = requireHoliday(organizationId, holidayId);
-        support.validateVersion(request.version(), holiday.getVersion());
         validate(request);
+        support.acquireOrganizationFreeze(organizationId, false);
+        Holiday holiday = requireHoliday(organizationId, holidayId);
+        acquireHolidayLocks(
+                organizationId, holiday.getHolidayDate(), request.holidayDate());
+        support.validateVersion(request.version(), holiday.getVersion());
         AttendanceSettings settings = support.requireSettings(organizationId);
         support.requirePayrollUnlocked(settings, holiday.getHolidayDate());
         support.requirePayrollUnlocked(settings, request.holidayDate());
@@ -70,7 +75,9 @@ public class HolidayService {
     }
 
     public void delete(Long organizationId, Long holidayId, String actor, Long version) {
+        support.acquireOrganizationFreeze(organizationId, false);
         Holiday holiday = requireHoliday(organizationId, holidayId);
+        support.acquireLock(organizationId, "holiday", holidayLockKey(holiday.getHolidayDate()));
         support.validateVersion(version, holiday.getVersion());
         support.requirePayrollUnlocked(
                 support.requireSettings(organizationId), holiday.getHolidayDate());
@@ -99,6 +106,23 @@ public class HolidayService {
         return new PageResponse<>(
                 mapped.getContent(), mapped.getNumber(), mapped.getSize(),
                 mapped.getTotalElements(), mapped.getTotalPages(), mapped.isFirst(), mapped.isLast());
+    }
+
+    private static long holidayLockKey(LocalDate date) {
+        // Epoch day can be negative for historical holidays; lock keys must be
+        // non-negative 24-bit values. The offset keeps the full LocalDate range safe.
+        return date.toEpochDay() + 1_000_000L;
+    }
+
+    private void acquireHolidayLocks(
+            Long organizationId, LocalDate firstDate, LocalDate secondDate) {
+
+        long first = holidayLockKey(firstDate);
+        long second = holidayLockKey(secondDate);
+        if (first != second) {
+            support.acquireLock(organizationId, "holiday", Math.min(first, second));
+        }
+        support.acquireLock(organizationId, "holiday", Math.max(first, second));
     }
 
     private Holiday requireHoliday(Long organizationId, Long holidayId) {

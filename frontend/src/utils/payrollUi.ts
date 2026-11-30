@@ -6,6 +6,20 @@ const WARNING_LABELS: Record<string, string> = {
   NEGATIVE_NET_PAYABLE: 'Net payable is negative.',
   MISSING_DAILY_ATTENDANCE_RECORDS:
     'Some working days have no daily attendance record.',
+  INCOMPLETE_ATTENDANCE_RECORDS:
+    'Some attendance records are incomplete. Correct them before finalizing.',
+  ON_LEAVE_WITHOUT_APPROVED_LEAVE:
+    'An on-leave day has no approved leave request.',
+  CONFLICTING_APPROVED_LEAVES:
+    'Conflicting approved leave requests exist for the same day.',
+  UNPAID_LEAVE_DEDUCTED: 'Approved unpaid leave was deducted.',
+  MISSING_SALARY_CONFIGURATION: 'Salary configuration is missing for this period.',
+  SALARY_CONFIGURATION_GAP: 'Salary configuration has a coverage gap.',
+  OVERLAPPING_SALARY_CONFIGURATION: 'Salary configurations overlap.',
+  INCONSISTENT_CURRENCY: 'Salary configurations use inconsistent currencies.',
+  INVALID_SALARY_COMPONENT_AMOUNT: 'A salary component amount is invalid.',
+  INVALID_PAYROLL_UNITS: 'Payroll attendance units are invalid.',
+  AMOUNT_OVERFLOW: 'A payroll amount exceeds the supported precision.',
   ATTENDANCE_NOT_LOCKED_THROUGH_PERIOD_END:
     'Attendance is not payroll locked through the end of this period.',
 }

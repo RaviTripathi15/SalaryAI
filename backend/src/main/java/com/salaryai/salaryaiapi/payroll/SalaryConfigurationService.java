@@ -1,7 +1,10 @@
 package com.salaryai.salaryaiapi.payroll;
 
+import com.salaryai.salaryaiapi.attendance.AttendanceDomainSupport;
+import com.salaryai.salaryaiapi.attendance.AuditAction;
 import com.salaryai.salaryaiapi.attendance.dto.PageResponse;
 import com.salaryai.salaryaiapi.employee.Employee;
+import com.salaryai.salaryaiapi.organization.OrganizationPrincipal;
 import com.salaryai.salaryaiapi.employee.EmployeeRepository;
 import com.salaryai.salaryaiapi.organization.OrganizationRepository;
 import com.salaryai.salaryaiapi.payroll.dto.SalaryComponentRequest;
@@ -12,11 +15,14 @@ import com.salaryai.salaryaiapi.payroll.dto.SalaryConfigurationUpdateRequest;
 import com.salaryai.salaryaiapi.payroll.exception.InvalidPayrollRequestException;
 import com.salaryai.salaryaiapi.payroll.exception.PayrollConflictException;
 import com.salaryai.salaryaiapi.payroll.exception.PayrollNotFoundException;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -40,18 +46,36 @@ public class SalaryConfigurationService {
     private final SalaryConfigurationRepository configurationRepository;
     private final EmployeeRepository employeeRepository;
     private final OrganizationRepository organizationRepository;
+    private final PayrollRecordRepository recordRepository;
     private final PayrollLockRepository lockRepository;
+    private final AttendanceDomainSupport auditSupport;
 
     public SalaryConfigurationService(
             SalaryConfigurationRepository configurationRepository,
             EmployeeRepository employeeRepository,
             OrganizationRepository organizationRepository,
+            PayrollRecordRepository recordRepository,
             PayrollLockRepository lockRepository) {
+
+        this(configurationRepository, employeeRepository, organizationRepository,
+                recordRepository, lockRepository, null);
+    }
+
+    @Autowired
+    public SalaryConfigurationService(
+            SalaryConfigurationRepository configurationRepository,
+            EmployeeRepository employeeRepository,
+            OrganizationRepository organizationRepository,
+            PayrollRecordRepository recordRepository,
+            PayrollLockRepository lockRepository,
+            AttendanceDomainSupport auditSupport) {
 
         this.configurationRepository = configurationRepository;
         this.employeeRepository = employeeRepository;
         this.organizationRepository = organizationRepository;
+        this.recordRepository = recordRepository;
         this.lockRepository = lockRepository;
+        this.auditSupport = auditSupport;
     }
 
     public SalaryConfigurationResponse create(
@@ -64,7 +88,8 @@ public class SalaryConfigurationService {
                 .findByOrganizationIdAndId(organizationId, request.employeeId())
                 .orElseThrow(PayrollNotFoundException::new);
 
-        lockRepository.acquire("salary-config", organizationId, employee.getId());
+        lockRepository.acquirePayrollMutation(organizationId);
+        lockRepository.acquireSalaryConfiguration(organizationId, employee.getId());
 
         ValidatedValues values = validate(
                 request.currency(), request.paymentFrequency(), request.basicSalary(),
@@ -86,8 +111,10 @@ public class SalaryConfigurationService {
                 true);
         configuration.replaceComponents(buildComponents(organizationId, values.components()));
 
-        return SalaryConfigurationResponse.from(flush(
+        SalaryConfigurationResponse response = SalaryConfigurationResponse.from(flush(
                 () -> configurationRepository.saveScoped(configuration, organizationId)));
+        audit(organizationId, response.id(), AuditAction.SALARY_CONFIGURATION_CREATED);
+        return response;
     }
 
     public SalaryConfigurationResponse update(
@@ -99,13 +126,15 @@ public class SalaryConfigurationService {
         SalaryConfiguration configuration = requireConfiguration(
                 organizationId, configurationId);
 
-        lockRepository.acquire(
-                "salary-config", organizationId, configuration.getEmployee().getId());
+        lockRepository.acquirePayrollMutation(organizationId);
+        lockRepository.acquireSalaryConfiguration(
+                organizationId, configuration.getEmployee().getId());
 
         if (request.version() == null
                 || !request.version().equals(configuration.getVersion())) {
             throw new PayrollConflictException(STALE_MESSAGE);
         }
+        requireNotUsedByFinalizedPeriod(organizationId, configuration.getId());
 
         ValidatedValues values = validate(
                 request.currency(), request.paymentFrequency(), request.basicSalary(),
@@ -126,8 +155,10 @@ public class SalaryConfigurationService {
                 true);
         configuration.replaceComponents(buildComponents(organizationId, values.components()));
 
-        return SalaryConfigurationResponse.from(flush(
+        SalaryConfigurationResponse response = SalaryConfigurationResponse.from(flush(
                 () -> configurationRepository.saveScoped(configuration, organizationId)));
+        audit(organizationId, response.id(), AuditAction.SALARY_CONFIGURATION_UPDATED);
+        return response;
     }
 
     public SalaryConfigurationResponse deactivate(
@@ -136,15 +167,42 @@ public class SalaryConfigurationService {
         SalaryConfiguration configuration = requireConfiguration(
                 organizationId, configurationId);
 
-        lockRepository.acquire(
-                "salary-config", organizationId, configuration.getEmployee().getId());
+        lockRepository.acquirePayrollMutation(organizationId);
+        lockRepository.acquireSalaryConfiguration(
+                organizationId, configuration.getEmployee().getId());
 
         if (version == null || !version.equals(configuration.getVersion())) {
             throw new PayrollConflictException(STALE_MESSAGE);
         }
+        requireNotUsedByFinalizedPeriod(organizationId, configuration.getId());
         configuration.deactivate();
-        return SalaryConfigurationResponse.from(flush(
+        SalaryConfigurationResponse response = SalaryConfigurationResponse.from(flush(
                 () -> configurationRepository.saveScoped(configuration, organizationId)));
+        audit(organizationId, response.id(), AuditAction.SALARY_CONFIGURATION_DEACTIVATED);
+        return response;
+    }
+
+    private void audit(Long organizationId, Long entityId, AuditAction action) {
+        if (auditSupport == null) {
+            return;
+        }
+        String detail = switch (action) {
+            case SALARY_CONFIGURATION_CREATED -> "Salary configuration created.";
+            case SALARY_CONFIGURATION_UPDATED -> "Salary configuration updated.";
+            case SALARY_CONFIGURATION_DEACTIVATED -> "Salary configuration deactivated.";
+            default -> "Salary configuration changed.";
+        };
+        auditSupport.audit(organizationId, "SALARY_CONFIGURATION", entityId,
+                action, currentActor(), detail);
+    }
+
+    private static String currentActor() {
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        if (authentication != null
+                && authentication.getPrincipal() instanceof OrganizationPrincipal principal) {
+            return principal.getEmail() == null ? principal.getName() : principal.getEmail();
+        }
+        return "payroll-service";
     }
 
     @Transactional(readOnly = true)
@@ -189,6 +247,22 @@ public class SalaryConfigurationService {
         return configurationRepository
                 .findByIdAndOrganizationId(configurationId, organizationId)
                 .orElseThrow(PayrollNotFoundException::new);
+    }
+
+    private void requireNotUsedByFinalizedPeriod(
+            Long organizationId, Long configurationId) {
+
+        List<PayrollStatus> finalizedStatuses =
+                List.of(PayrollStatus.FINALIZED, PayrollStatus.PAID);
+        // V5-era records have no segment rows; their direct configuration
+        // reference must be guarded as well as the V6 segment snapshots.
+        if (recordRepository.existsFinalizedSegmentByConfigurationId(
+                        organizationId, configurationId, finalizedStatuses)
+                || recordRepository.existsByOrganizationIdAndSalaryConfigurationIdAndStatusIn(
+                        organizationId, configurationId, finalizedStatuses)) {
+            throw new PayrollConflictException(
+                    "Finalized payroll periods cannot be changed.");
+        }
     }
 
     private void requireNoOverlap(

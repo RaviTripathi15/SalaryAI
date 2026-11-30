@@ -7,6 +7,7 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import jakarta.persistence.Version;
 
 import java.time.LocalDateTime;
 
@@ -36,6 +37,10 @@ public class Organization {
 
     @Column(nullable = false, updatable = false)
     private LocalDateTime createdAt = LocalDateTime.now();
+
+    @Version
+    @Column(name = "version", nullable = false)
+    private Long version;
 
  protected Organization() {
     // Required by JPA.
@@ -71,8 +76,16 @@ public String getName() {
     return name;
 }
 
+public void setName(String name) {
+    this.name = name;
+}
+
 public String getEmail() {
     return email;
+}
+
+public void setEmail(String email) {
+    this.email = email;
 }
 
 public String getPasswordHash() {
@@ -83,7 +96,15 @@ public String getPhone() {
     return phone;
 }
 
+public void setPhone(String phone) {
+    this.phone = phone;
+}
+
 public LocalDateTime getCreatedAt() {
     return createdAt;
+}
+
+public Long getVersion() {
+    return version;
 }
 }

@@ -148,7 +148,7 @@ class PayrollIntegrationTest {
                 Map.of("year", PayrollTestFixtures.YEAR, "month", PayrollTestFixtures.MONTH),
                 session, 200);
 
-        assertThat(preview.path("formulaVersion").asText()).isEqualTo("1.0");
+        assertThat(preview.path("formulaVersion").asText()).isEqualTo("2.0");
         assertThat(preview.path("employeeCount").asInt()).isEqualTo(1);
         assertThat(preview.path("periodWarnings")).isEmpty();
 
@@ -156,6 +156,7 @@ class PayrollIntegrationTest {
         assertThat(row.path("status").asText()).isEqualTo("READY");
         assertMoney(row.path("payableUnits"), "20.50");
         assertMoney(row.path("unpaidAbsenceUnits"), "1.50");
+        assertThat(row.path("warnings").toString()).doesNotContain("UNPAID_LEAVE_DEDUCTED");
         assertMoney(row.path("grossAmount"), "23000.00");
         assertMoney(row.path("unpaidAbsenceDeduction"), "1500.00");
         assertMoney(row.path("totalDeductions"), "2000.00");
@@ -197,11 +198,25 @@ class PayrollIntegrationTest {
         long recordId = firstRecordId(periodId);
         JsonNode payslip = getJson("/records/" + recordId, session, 200);
         assertMoney(payslip.path("netAmount"), "21000.00");
-        assertThat(payslip.path("formulaVersion").asText()).isEqualTo("1.0");
+        assertThat(payslip.path("formulaVersion").asText()).isEqualTo("2.0");
         assertThat(payslip.path("status").asText()).isEqualTo("FINALIZED");
+        assertThat(payslip.path("employeeCode").asText()).isEqualTo("PAY-INT-1");
+        assertThat(payslip.path("employeeName").asText()).isEqualTo("Payroll Tester");
+        assertMoney(payslip.path("paidLeaveUnits"), "1.00");
+        assertMoney(payslip.path("unpaidLeaveUnits"), "0.00");
         assertThat(payslip.path("lines").toString()).contains("Allowance");
         assertThat(payslip.path("lines").toString())
                 .contains("Organization-defined deduction");
+        assertThat(payslip.path("segments")).hasSize(1);
+        JsonNode segment = payslip.path("segments").get(0);
+        assertThat(segment.path("sequence").asInt()).isEqualTo(1);
+        assertThat(segment.path("from").asText()).isEqualTo("2026-06-01");
+        assertThat(segment.path("to").asText()).isEqualTo("2026-07-01");
+        assertMoney(segment.path("chargeableUnits"), "22.00");
+        assertMoney(segment.path("payableUnits"), "20.50");
+        assertMoney(segment.path("unpaidAbsenceUnits"), "1.50");
+        assertMoney(segment.path("paidLeaveUnits"), "1.00");
+        assertMoney(segment.path("netAmount"), "21000.00");
 
         SalaryConfiguration stored = salaryConfigurationRepository
                 .findAllByOrganizationIdAndEmployeeIdOrderByEffectiveFromDesc(

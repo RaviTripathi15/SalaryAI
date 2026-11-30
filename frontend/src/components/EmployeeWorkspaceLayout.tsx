@@ -186,6 +186,20 @@ function EmployeeWorkspaceLayout({
           <Link to="/organization/payroll/history">History & payslips</Link>
         </nav>
 
+        <nav className="employee-nav attendance-nav reporting-nav" aria-label="Reporting">
+          <span className="employee-nav-label">Reporting</span>
+          <Link to="/organization/reports">Reports overview</Link>
+          <Link to="/organization/reports/employees">Employee reports</Link>
+          <Link to="/organization/reports/attendance">Attendance reports</Link>
+          <Link to="/organization/reports/payroll">Payroll reports</Link>
+        </nav>
+
+        <nav className="employee-nav attendance-nav organization-admin-nav" aria-label="Organization administration">
+          <span className="employee-nav-label">Organization administration</span>
+          <Link to="/organization/profile">Organization profile</Link>
+          <Link to="/organization/settings">Organization settings</Link>
+        </nav>
+
         <p className="employee-sidebar-note">
           Employee records are visible only to your approved organization.
         </p>

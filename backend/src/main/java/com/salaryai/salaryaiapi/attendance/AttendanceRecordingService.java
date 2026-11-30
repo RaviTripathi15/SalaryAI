@@ -75,7 +75,9 @@ public class AttendanceRecordingService {
         Instant occurredAt = request.occurredAt() == null ? Instant.now() : request.occurredAt();
         AttendanceRequestValidator.instant(occurredAt, "Occurred at");
 
-        // Serialize all punches for this employee, including duplicate submissions.
+        // Freeze attendance facts for the duration of payroll finalization, then
+        // serialize all punches for this employee, including duplicate submissions.
+        support.acquireOrganizationFreeze(organizationId, false);
         support.acquireLock(organizationId, "punch", request.employeeId());
 
         var existing = eventRepository.findByOrganizationIdAndIdempotencyKey(
@@ -257,7 +259,6 @@ public class AttendanceRecordingService {
         correctionRepository
                 .findTopByOrganizationIdAndDailyAttendanceIdOrderByCorrectedAtDesc(
                         organizationId, daily.getId())
-                .filter(correction -> correction.getCorrectedWorkedMinutes() != null)
                 .ifPresent(correction -> {
                     daily.applyCalculation(
                             correction.getCorrectedStatus(),
@@ -267,7 +268,8 @@ public class AttendanceRecordingService {
                                     ? daily.getFirstCheckIn() : correction.getCorrectedCheckIn(),
                             correction.getCorrectedCheckOut() == null
                                     ? daily.getLastCheckOut() : correction.getCorrectedCheckOut(),
-                            correction.getCorrectedWorkedMinutes(),
+                            correction.getCorrectedWorkedMinutes() == null
+                                    ? daily.getWorkedMinutes() : correction.getCorrectedWorkedMinutes(),
                             correction.getCorrectedLateMinutes() == null
                                     ? daily.getLateMinutes() : correction.getCorrectedLateMinutes(),
                             daily.getBreakMinutes());

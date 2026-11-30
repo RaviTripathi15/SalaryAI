@@ -8,12 +8,14 @@ import com.salaryai.salaryaiapi.attendance.DailyAttendance;
 import com.salaryai.salaryaiapi.attendance.DailyAttendanceRepository;
 import com.salaryai.salaryaiapi.employee.Employee;
 import com.salaryai.salaryaiapi.employee.EmployeeRepository;
+import com.salaryai.salaryaiapi.employee.EmploymentStatus;
 import com.salaryai.salaryaiapi.organization.Organization;
 import com.salaryai.salaryaiapi.organization.OrganizationLoginAuthenticationToken;
 import com.salaryai.salaryaiapi.organization.OrganizationPrincipal;
 import com.salaryai.salaryaiapi.organization.OrganizationRepository;
 import jakarta.servlet.http.Cookie;
 import org.springframework.mock.web.MockHttpSession;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
@@ -25,6 +27,7 @@ import org.springframework.test.web.servlet.MvcResult;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.ZoneId;
 import java.util.List;
@@ -62,6 +65,27 @@ final class PayrollTestFixtures {
     static Employee employee(
             EmployeeRepository repository, Organization organization, String code) {
 
+        return employee(repository, organization, code, LocalDate.of(2024, 1, 15));
+    }
+
+    static Employee employee(
+            EmployeeRepository repository,
+            Organization organization,
+            String code,
+            LocalDate joiningDate) {
+
+        return employee(
+                repository, organization, code, joiningDate, EmploymentStatus.ACTIVE, null);
+    }
+
+    static Employee employee(
+            EmployeeRepository repository,
+            Organization organization,
+            String code,
+            LocalDate joiningDate,
+            EmploymentStatus status,
+            LocalDateTime deactivatedAt) {
+
         Employee employee = new Employee(
                 organization,
                 code,
@@ -69,7 +93,9 @@ final class PayrollTestFixtures {
                 "Tester",
                 code.toLowerCase() + UUID.randomUUID().toString().substring(0, 8)
                         + "@example.com",
-                LocalDate.of(2024, 1, 15));
+                joiningDate);
+        ReflectionTestUtils.setField(employee, "employmentStatus", status);
+        ReflectionTestUtils.setField(employee, "deactivatedAt", deactivatedAt);
         return repository.saveAndFlush(employee);
     }
 
@@ -106,6 +132,35 @@ final class PayrollTestFixtures {
             BigDecimal basicSalary,
             int unitsPerMonth) {
 
+        return salaryConfiguration(
+                repository, organization, employee, basicSalary, unitsPerMonth,
+                LocalDate.of(2024, 1, 1), null, true);
+    }
+
+    static SalaryConfiguration salaryConfiguration(
+            SalaryConfigurationRepository repository,
+            Organization organization,
+            Employee employee,
+            BigDecimal basicSalary,
+            int unitsPerMonth,
+            LocalDate effectiveFrom,
+            LocalDate effectiveTo) {
+
+        return salaryConfiguration(
+                repository, organization, employee, basicSalary, unitsPerMonth,
+                effectiveFrom, effectiveTo, true);
+    }
+
+    static SalaryConfiguration salaryConfiguration(
+            SalaryConfigurationRepository repository,
+            Organization organization,
+            Employee employee,
+            BigDecimal basicSalary,
+            int unitsPerMonth,
+            LocalDate effectiveFrom,
+            LocalDate effectiveTo,
+            boolean active) {
+
         return repository.saveAndFlush(new SalaryConfiguration(
                 organization,
                 employee,
@@ -113,9 +168,21 @@ final class PayrollTestFixtures {
                 PaymentFrequency.MONTHLY,
                 basicSalary,
                 unitsPerMonth,
-                LocalDate.of(2024, 1, 1),
-                null,
-                true));
+                effectiveFrom,
+                effectiveTo,
+                active));
+    }
+
+    static void workingDayAttendance(
+            DailyAttendanceRepository repository,
+            Organization organization,
+            Employee employee) {
+
+        for (LocalDate date = MONTH_START; !date.isAfter(MONTH_END); date = date.plusDays(1)) {
+            if (date.getDayOfWeek().getValue() <= 5) {
+                daily(repository, organization, employee, date, AttendanceStatus.PRESENT);
+            }
+        }
     }
 
     static DailyAttendance daily(

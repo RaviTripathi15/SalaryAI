@@ -10,12 +10,16 @@ import com.salaryai.salaryaiapi.attendance.dto.ScheduleResponse;
 import com.salaryai.salaryaiapi.attendance.exception.AttendanceConflictException;
 import com.salaryai.salaryaiapi.attendance.exception.InvalidAttendanceRequestException;
 import com.salaryai.salaryaiapi.employee.Employee;
+import com.salaryai.salaryaiapi.payroll.PayrollPeriod;
+import com.salaryai.salaryaiapi.payroll.PayrollPeriodRepository;
+import com.salaryai.salaryaiapi.payroll.PayrollStatus;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
+import java.time.YearMonth;
 import java.util.List;
 import java.util.Objects;
 
@@ -28,19 +32,22 @@ public class AttendanceConfigurationService {
     private final EmployeeScheduleAssignmentRepository assignmentRepository;
     private final LeaveTypeRepository leaveTypeRepository;
     private final AttendanceDomainSupport support;
+    private final PayrollPeriodRepository payrollPeriodRepository;
 
     public AttendanceConfigurationService(
             AttendanceSettingsRepository settingsRepository,
             AttendanceScheduleRepository scheduleRepository,
             EmployeeScheduleAssignmentRepository assignmentRepository,
             LeaveTypeRepository leaveTypeRepository,
-            AttendanceDomainSupport support) {
+            AttendanceDomainSupport support,
+            PayrollPeriodRepository payrollPeriodRepository) {
 
         this.settingsRepository = settingsRepository;
         this.scheduleRepository = scheduleRepository;
         this.assignmentRepository = assignmentRepository;
         this.leaveTypeRepository = leaveTypeRepository;
         this.support = support;
+        this.payrollPeriodRepository = payrollPeriodRepository;
     }
 
     @Transactional(readOnly = true)
@@ -57,11 +64,15 @@ public class AttendanceConfigurationService {
         support.validateScheduleTimes(
                 request.defaultStartTime(), request.defaultEndTime(),
                 request.defaultBreakMinutes(), false);
-        AttendanceRequestValidator.boundedDate(request.payrollLockThrough(), "Payroll lock date");
-        support.acquireLock(organizationId, "settings", organizationId);
+        AttendanceRequestValidator.optionalDate(
+                request.payrollLockThrough(), "Payroll lock date");
+        // No lock upgrades: settings changes hold the organization exclusively.
+        support.acquireOrganizationFreeze(organizationId, true);
+        support.acquireConfigurationLock(organizationId, "settings", organizationId);
 
         AttendanceSettings existing = settingsRepository.findByOrganizationId(organizationId)
                 .orElse(null);
+        requirePayrollLockThroughAllowed(organizationId, request.payrollLockThrough());
         AttendanceSettings settings;
 
         if (existing == null) {
@@ -120,6 +131,8 @@ public class AttendanceConfigurationService {
                 request.startTime(), request.endTime(), request.breakMinutes(), request.overnight());
         AttendanceRequestValidator.dateRange(request.effectiveFrom(), request.effectiveTo());
         validateName(request.name());
+        support.acquireOrganizationFreeze(organizationId, false);
+        support.acquireConfigurationLock(organizationId, "schedule", 0L);
 
         AttendanceSchedule schedule = new AttendanceSchedule(
                 support.organizationRef(organizationId),
@@ -143,6 +156,8 @@ public class AttendanceConfigurationService {
             Long organizationId, Long scheduleId, String actor, ScheduleRequest request) {
 
         AttendanceSchedule schedule = support.requireSchedule(organizationId, scheduleId);
+        support.acquireOrganizationFreeze(organizationId, false);
+        support.acquireConfigurationLock(organizationId, "schedule", scheduleId);
         support.validateVersion(request.version(), schedule.getVersion());
         String workingDays = support.normalizeWorkingDays(request.workingDays());
         support.validateScheduleTimes(
@@ -168,6 +183,8 @@ public class AttendanceConfigurationService {
 
     public void deleteSchedule(Long organizationId, Long scheduleId, String actor, Long version) {
         AttendanceSchedule schedule = support.requireSchedule(organizationId, scheduleId);
+        support.acquireOrganizationFreeze(organizationId, false);
+        support.acquireConfigurationLock(organizationId, "schedule", scheduleId);
         support.validateVersion(version, schedule.getVersion());
         if (assignmentRepository.countByScheduleIdAndOrganizationId(scheduleId, organizationId) > 0) {
             throw new AttendanceConflictException(
@@ -198,6 +215,7 @@ public class AttendanceConfigurationService {
 
         Objects.requireNonNull(request, "request must not be null");
         Employee employee = support.requireEmployee(organizationId, request.employeeId());
+        support.acquireOrganizationFreeze(organizationId, false);
         support.acquireLock(organizationId, "assignment", employee.getId());
         AttendanceSchedule schedule = support.requireSchedule(organizationId, request.scheduleId());
         AttendanceRequestValidator.dateRange(request.effectiveFrom(), request.effectiveTo());
@@ -223,7 +241,11 @@ public class AttendanceConfigurationService {
             com.salaryai.salaryaiapi.attendance.dto.ScheduleAssignmentRequest request,
             String actor) {
 
-        support.acquireLock(organizationId, "assignment", assignmentId);
+        EmployeeScheduleAssignment initial = assignmentRepository
+                .findByIdAndOrganizationId(assignmentId, organizationId)
+                .orElseThrow(com.salaryai.salaryaiapi.attendance.exception.AttendanceNotFoundException::new);
+        support.acquireOrganizationFreeze(organizationId, false);
+        support.acquireLock(organizationId, "assignment", initial.getEmployee().getId());
         EmployeeScheduleAssignment assignment = assignmentRepository
                 .findByIdAndOrganizationId(assignmentId, organizationId)
                 .orElseThrow(com.salaryai.salaryaiapi.attendance.exception.AttendanceNotFoundException::new);
@@ -245,7 +267,11 @@ public class AttendanceConfigurationService {
     public void deleteAssignment(
             Long organizationId, Long assignmentId, String actor, Long version) {
 
-        support.acquireLock(organizationId, "assignment", assignmentId);
+        EmployeeScheduleAssignment initial = assignmentRepository
+                .findByIdAndOrganizationId(assignmentId, organizationId)
+                .orElseThrow(com.salaryai.salaryaiapi.attendance.exception.AttendanceNotFoundException::new);
+        support.acquireOrganizationFreeze(organizationId, false);
+        support.acquireLock(organizationId, "assignment", initial.getEmployee().getId());
         EmployeeScheduleAssignment assignment = assignmentRepository
                 .findByIdAndOrganizationId(assignmentId, organizationId)
                 .orElseThrow(com.salaryai.salaryaiapi.attendance.exception.AttendanceNotFoundException::new);
@@ -266,6 +292,8 @@ public class AttendanceConfigurationService {
             Long organizationId, String actor, LeaveTypeRequest request) {
 
         validateName(request.name());
+        support.acquireOrganizationFreeze(organizationId, false);
+        support.acquireConfigurationLock(organizationId, "leaveType", 0L);
         LeaveType leaveType = new LeaveType(
                 support.organizationRef(organizationId), request.name(), request.paid(), request.active());
         LeaveType saved = flush(() -> leaveTypeRepository.saveAndFlush(leaveType));
@@ -278,6 +306,8 @@ public class AttendanceConfigurationService {
             Long organizationId, Long leaveTypeId, String actor, LeaveTypeRequest request) {
 
         LeaveType leaveType = support.requireLeaveType(organizationId, leaveTypeId);
+        support.acquireOrganizationFreeze(organizationId, false);
+        support.acquireConfigurationLock(organizationId, "leaveType", leaveTypeId);
         support.validateVersion(request.version(), leaveType.getVersion());
         validateName(request.name());
         if (leaveTypeRepository.existsByNameAndOrganizationIdAndIdNot(
@@ -286,6 +316,9 @@ public class AttendanceConfigurationService {
         }
         leaveType.update(request.paid(), request.active());
         LeaveType saved = flush(() -> leaveTypeRepository.saveAndFlush(leaveType));
+        support.audit(organizationId, "LEAVE_TYPE", saved.getId(),
+                AuditAction.LEAVE_TYPE_UPDATED, actor,
+                "Leave type " + saved.getName() + " updated.");
         return LeaveTypeResponse.from(saved);
     }
 
@@ -321,6 +354,24 @@ public class AttendanceConfigurationService {
         if (schedule.getEffectiveTo() != null && from != null
                 && schedule.getEffectiveTo().isBefore(from)) {
             throw new AttendanceConflictException("Assignment starts after the schedule expired.");
+        }
+    }
+
+    private void requirePayrollLockThroughAllowed(
+            Long organizationId, LocalDate requestedLockThrough) {
+
+        List<PayrollPeriod> finalized = payrollPeriodRepository.findByOrganizationIdAndStatusIn(
+                organizationId, List.of(PayrollStatus.FINALIZED, PayrollStatus.PAID));
+        if (finalized.isEmpty()) {
+            return;
+        }
+        LocalDate highestFinalizedEnd = finalized.stream()
+                .map(period -> YearMonth.of(period.getYear(), period.getMonth()).atEndOfMonth())
+                .max(LocalDate::compareTo)
+                .orElseThrow();
+        if (requestedLockThrough == null || requestedLockThrough.isBefore(highestFinalizedEnd)) {
+            throw new AttendanceConflictException(
+                    "Payroll lock date cannot be cleared or lowered below a finalized period.");
         }
     }
 

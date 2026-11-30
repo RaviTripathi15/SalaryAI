@@ -71,6 +71,11 @@ const SAFE_MESSAGES = new Set([
   'Payroll period is already finalized.',
   'Attendance must be payroll locked through the end of the period.',
   'Payroll period contains employees with missing or conflicting salary configuration. Review the preview before finalizing.',
+  'Payroll period contains employees with blocking validation errors. Review the preview before finalizing.',
+  'Finalized payroll periods cannot be changed.',
+  'Basic salary exceeds supported precision.',
+  'Component amount exceeds supported precision.',
+  'Salary configuration coverage must be continuous for the period.',
   'Only finalized payroll periods can be marked paid.',
   'Payroll period conflicts with an existing record.',
 ])
@@ -206,6 +211,32 @@ export interface PayrollPeriodResponse {
   version: number
 }
 
+export interface PayrollSegmentResponse {
+  sequence: number
+  from: string
+  to: string
+  salaryConfigurationId: number
+  salaryConfigurationVersion: number
+  salaryEffectiveFrom: string
+  salaryEffectiveTo: string | null
+  currency: string
+  attendanceUnitsPerMonth: number
+  monthlyBasicSalary: Decimal
+  chargeableUnits: Decimal
+  payableUnits: Decimal
+  unpaidAbsenceUnits: Decimal
+  paidLeaveUnits: Decimal
+  unpaidLeaveUnits: Decimal
+  basicSalary: Decimal
+  totalEarnings: Decimal
+  grossAmount: Decimal
+  unpaidAbsenceDeduction: Decimal
+  totalDeductions: Decimal
+  netAmount: Decimal
+  warnings: string[]
+  errors: string[]
+}
+
 export interface PayrollRecordResponse {
   id: number
   periodId: number
@@ -224,12 +255,15 @@ export interface PayrollRecordResponse {
   attendanceUnitsPerMonth: number
   payableUnits: Decimal
   unpaidAbsenceUnits: Decimal
+  paidLeaveUnits: Decimal
+  unpaidLeaveUnits: Decimal
   totalEarnings: Decimal
   grossAmount: Decimal
   unpaidAbsenceDeduction: Decimal
   totalDeductions: Decimal
   netAmount: Decimal
   lines: PayrollCalculationLineResponse[]
+  segments: PayrollSegmentResponse[]
   warnings: string[]
 }
 
@@ -378,6 +412,38 @@ function isCalculationLine(
   )
 }
 
+function isPayrollSegmentResponse(
+  value: unknown,
+): value is PayrollSegmentResponse {
+  if (!isRecord(value)) return false
+
+  return (
+    isInteger(value.sequence) &&
+    isString(value.from) &&
+    isString(value.to) &&
+    isInteger(value.salaryConfigurationId) &&
+    isInteger(value.salaryConfigurationVersion) &&
+    isString(value.salaryEffectiveFrom) &&
+    isNullableString(value.salaryEffectiveTo) &&
+    isString(value.currency) &&
+    isInteger(value.attendanceUnitsPerMonth) &&
+    isDecimal(value.monthlyBasicSalary) &&
+    isDecimal(value.chargeableUnits) &&
+    isDecimal(value.payableUnits) &&
+    isDecimal(value.unpaidAbsenceUnits) &&
+    isDecimal(value.paidLeaveUnits) &&
+    isDecimal(value.unpaidLeaveUnits) &&
+    isDecimal(value.basicSalary) &&
+    isDecimal(value.totalEarnings) &&
+    isDecimal(value.grossAmount) &&
+    isDecimal(value.unpaidAbsenceDeduction) &&
+    isDecimal(value.totalDeductions) &&
+    isDecimal(value.netAmount) &&
+    isStringArray(value.warnings) &&
+    isStringArray(value.errors)
+  )
+}
+
 function isPayrollEmployeePreview(
   value: unknown,
 ): value is PayrollEmployeePreviewResponse {
@@ -465,6 +531,8 @@ function isPayrollRecordResponse(
     isInteger(value.attendanceUnitsPerMonth) &&
     isDecimal(value.payableUnits) &&
     isDecimal(value.unpaidAbsenceUnits) &&
+    isDecimal(value.paidLeaveUnits) &&
+    isDecimal(value.unpaidLeaveUnits) &&
     isDecimal(value.totalEarnings) &&
     isDecimal(value.grossAmount) &&
     isDecimal(value.unpaidAbsenceDeduction) &&
@@ -472,6 +540,8 @@ function isPayrollRecordResponse(
     isDecimal(value.netAmount) &&
     Array.isArray(value.lines) &&
     value.lines.every(isCalculationLine) &&
+    Array.isArray(value.segments) &&
+    value.segments.every(isPayrollSegmentResponse) &&
     isStringArray(value.warnings)
   )
 }

@@ -43,16 +43,20 @@ public class AttendanceCorrectionService {
         }
         AttendanceCorrectionPayload payload = validateTimes(request);
 
+        // Acquire the shared organization freeze before reading the daily row so
+        // a payroll finalization cannot commit between validation and mutation.
+        support.acquireOrganizationFreeze(organizationId, false);
+
         DailyAttendance daily = dailyAttendanceRepository
                 .findByIdAndOrganizationId(request.dailyAttendanceId(), organizationId)
                 .orElseThrow(com.salaryai.salaryaiapi.attendance.exception.AttendanceNotFoundException::new);
 
+        support.acquireLock(organizationId, "correction", daily.getEmployee().getId());
         support.validateVersion(request.expectedVersion(), daily.getVersion());
 
         AttendanceSettings settings = support.requireSettings(organizationId);
         boolean payrollLocked = support.isPayrollLocked(settings, daily.getWorkDate());
         support.requirePayrollUnlocked(settings, daily.getWorkDate());
-        support.acquireLock(organizationId, "correction", daily.getEmployee().getId());
 
         AttendanceStatus previousStatus = daily.getStatus();
         Instant previousCheckIn = daily.getFirstCheckIn();

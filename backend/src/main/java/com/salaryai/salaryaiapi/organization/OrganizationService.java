@@ -5,6 +5,11 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
+import com.salaryai.salaryaiapi.attendance.AttendanceDomainSupport;
+import com.salaryai.salaryaiapi.attendance.AuditAction;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -14,12 +19,22 @@ public class OrganizationService {
 
     private final OrganizationRepository organizationRepository;
     private final PasswordEncoder passwordEncoder;
+    private final AttendanceDomainSupport auditSupport;
 
     public OrganizationService(
             OrganizationRepository organizationRepository,
             PasswordEncoder passwordEncoder) {
+        this(organizationRepository, passwordEncoder, null);
+    }
+
+    @Autowired
+    public OrganizationService(
+            OrganizationRepository organizationRepository,
+            PasswordEncoder passwordEncoder,
+            AttendanceDomainSupport auditSupport) {
         this.organizationRepository = organizationRepository;
         this.passwordEncoder = passwordEncoder;
+        this.auditSupport = auditSupport;
     }
 
     @Transactional(readOnly = true)
@@ -92,8 +107,75 @@ public Organization updateOrganizationStatus(Long id, String status) {
     }
 
     organization.setStatus(status);
-    return organizationRepository.save(organization);
+    Organization saved = organizationRepository.save(organization);
+    audit(id, "ORGANIZATION", id, AuditAction.ORGANIZATION_STATUS_CHANGED,
+            "platform-admin", "Organization status changed to " + status + ".");
+    return saved;
 }
+
+@Transactional(readOnly = true)
+public Organization getProfileOrganization(Long organizationId) {
+    if (organizationId == null) {
+        throw new OrganizationProfileService.ProfileNotFoundException();
+    }
+    return organizationRepository.findById(organizationId)
+            .orElseThrow(OrganizationProfileService.ProfileNotFoundException::new);
+}
+
+@Transactional(readOnly = true)
+public Organization getSettingsOrganization(Long organizationId) {
+    return getProfileOrganization(organizationId);
+}
+
+@Transactional
+public Organization updateOrganizationProfile(
+        Long organizationId,
+        String name,
+        String email,
+        String phone,
+        Long version) {
+
+    Organization organization = getProfileOrganization(organizationId);
+    long currentVersion = organization.getVersion() == null ? 0L : organization.getVersion();
+    if (version == null || version != currentVersion) {
+        throw new OrganizationProfileService.StaleProfileVersionException();
+    }
+
+    String normalizedEmail = normalizeEmail(email);
+    if (organizationRepository.existsByEmailIgnoreCaseAndIdNot(
+            normalizedEmail, organizationId)) {
+        throw new OrganizationProfileService.DuplicateProfileEmailException();
+    }
+
+    organization.setName(normalizeName(name));
+    organization.setEmail(normalizedEmail);
+    organization.setPhone(phone == null ? null : phone.trim());
+    // Flush so the @Version increment is visible in the API response.
+    Organization saved = organizationRepository.saveAndFlush(organization);
+    audit(organizationId, "ORGANIZATION", organizationId,
+            AuditAction.ORGANIZATION_PROFILE_UPDATED, currentActor(),
+            "Organization profile updated.");
+    return saved;
+}
+
+    private void audit(
+            Long organizationId, String entityType, Long entityId,
+            AuditAction action, String actor, String detail) {
+
+        if (auditSupport == null) {
+            return;
+        }
+        auditSupport.audit(organizationId, entityType, entityId, action, actor, detail);
+    }
+
+    private static String currentActor() {
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        if (authentication != null
+                && authentication.getPrincipal() instanceof OrganizationPrincipal principal) {
+            return principal.getEmail() == null ? principal.getName() : principal.getEmail();
+        }
+        return "organization-admin";
+    }
 
 @Transactional(readOnly = true)
 public Map<String, Long> getOrganizationStatusCounts() {

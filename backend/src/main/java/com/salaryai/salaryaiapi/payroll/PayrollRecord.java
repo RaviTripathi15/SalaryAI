@@ -55,6 +55,12 @@ public class PayrollRecord extends AbstractAuditedEntity {
             foreignKey = @ForeignKey(name = "fk_payroll_record_employee"))
     private Employee employee;
 
+    @Column(name = "employee_code", nullable = false, length = 50)
+    private String employeeCode;
+
+    @Column(name = "employee_name", nullable = false, length = 250)
+    private String employeeName;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 20)
     private PayrollStatus status;
@@ -89,6 +95,12 @@ public class PayrollRecord extends AbstractAuditedEntity {
     @Column(name = "unpaid_absence_units", nullable = false, precision = 7, scale = 2)
     private BigDecimal unpaidAbsenceUnits;
 
+    @Column(name = "paid_leave_units", nullable = false, precision = 7, scale = 2)
+    private BigDecimal paidLeaveUnits;
+
+    @Column(name = "unpaid_leave_units", nullable = false, precision = 7, scale = 2)
+    private BigDecimal unpaidLeaveUnits;
+
     @Column(name = "total_earnings", nullable = false, precision = 19, scale = 2)
     private BigDecimal totalEarnings;
 
@@ -110,6 +122,9 @@ public class PayrollRecord extends AbstractAuditedEntity {
     @OneToMany(mappedBy = "payrollRecord", cascade = CascadeType.ALL, orphanRemoval = true)
     private List<PayrollSnapshotLine> snapshotLines = new ArrayList<>();
 
+    @OneToMany(mappedBy = "payrollRecord", cascade = CascadeType.ALL, orphanRemoval = true)
+    private List<PayrollRecordSegment> segments = new ArrayList<>();
+
     protected PayrollRecord() {
         // Required by JPA.
     }
@@ -118,6 +133,8 @@ public class PayrollRecord extends AbstractAuditedEntity {
             Organization organization,
             PayrollPeriod period,
             Employee employee,
+            String employeeCode,
+            String employeeName,
             PayrollStatus status,
             String currency,
             String formulaVersion,
@@ -129,6 +146,8 @@ public class PayrollRecord extends AbstractAuditedEntity {
             int attendanceUnitsPerMonth,
             BigDecimal payableUnits,
             BigDecimal unpaidAbsenceUnits,
+            BigDecimal paidLeaveUnits,
+            BigDecimal unpaidLeaveUnits,
             BigDecimal totalEarnings,
             BigDecimal grossAmount,
             BigDecimal unpaidAbsenceDeduction,
@@ -139,6 +158,8 @@ public class PayrollRecord extends AbstractAuditedEntity {
         this.organization = organization;
         this.period = period;
         this.employee = employee;
+        this.employeeCode = employeeCode;
+        this.employeeName = employeeName;
         this.status = status;
         this.currency = currency;
         this.formulaVersion = formulaVersion;
@@ -150,6 +171,8 @@ public class PayrollRecord extends AbstractAuditedEntity {
         this.attendanceUnitsPerMonth = attendanceUnitsPerMonth;
         this.payableUnits = payableUnits;
         this.unpaidAbsenceUnits = unpaidAbsenceUnits;
+        this.paidLeaveUnits = paidLeaveUnits;
+        this.unpaidLeaveUnits = unpaidLeaveUnits;
         this.totalEarnings = totalEarnings;
         this.grossAmount = grossAmount;
         this.unpaidAbsenceDeduction = unpaidAbsenceDeduction;
@@ -168,6 +191,14 @@ public class PayrollRecord extends AbstractAuditedEntity {
 
     public Employee getEmployee() {
         return employee;
+    }
+
+    public String getEmployeeCode() {
+        return employeeCode;
+    }
+
+    public String getEmployeeName() {
+        return employeeName;
     }
 
     public PayrollStatus getStatus() {
@@ -214,6 +245,14 @@ public class PayrollRecord extends AbstractAuditedEntity {
         return unpaidAbsenceUnits;
     }
 
+    public BigDecimal getPaidLeaveUnits() {
+        return paidLeaveUnits;
+    }
+
+    public BigDecimal getUnpaidLeaveUnits() {
+        return unpaidLeaveUnits;
+    }
+
     public BigDecimal getTotalEarnings() {
         return totalEarnings;
     }
@@ -242,9 +281,18 @@ public class PayrollRecord extends AbstractAuditedEntity {
         return List.copyOf(snapshotLines);
     }
 
+    public List<PayrollRecordSegment> getSegments() {
+        return List.copyOf(segments);
+    }
+
     public void addSnapshotLine(PayrollSnapshotLine line) {
         line.attachTo(this);
         snapshotLines.add(line);
+    }
+
+    public void addSegment(PayrollRecordSegment segment) {
+        segment.attachTo(this);
+        segments.add(segment);
     }
 
     public void markPaid() {

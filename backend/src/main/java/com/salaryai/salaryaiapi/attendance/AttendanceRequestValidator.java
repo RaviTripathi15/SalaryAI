@@ -70,6 +70,11 @@ public final class AttendanceRequestValidator {
         }
     }
 
+    /** Explicit name for optional bounded dates such as a payroll lock-through date. */
+    public static void optionalDate(LocalDate value, String field) {
+        boundedDate(value, field);
+    }
+
     public static void instant(Instant value, String field) {
         if (value == null) {
             throw new InvalidAttendanceRequestException(field + " is required.");

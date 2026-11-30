@@ -22,6 +22,16 @@ import PayrollDashboardPage from './pages/PayrollDashboardPage'
 import PayrollConfigurationPage from './pages/PayrollConfigurationPage'
 import PayrollPeriodPage from './pages/PayrollPeriodPage'
 import PayrollHistoryPage from './pages/PayrollHistoryPage'
+import {
+  ReportingDashboardPage,
+  EmployeeReportPage,
+  AttendanceReportPage,
+  PayrollReportPage,
+} from './pages/ReportingPages'
+import {
+  OrganizationProfilePage,
+  OrganizationSettingsPage,
+} from './pages/OrganizationAdminPages'
 import './App.css'
 
 const workforcePhoto =
@@ -440,6 +450,32 @@ function App() {
       <Route
         path="/organization/payroll/history"
         element={<PayrollHistoryPage />}
+      />
+
+      <Route
+        path="/organization/reports"
+        element={<ReportingDashboardPage />}
+      />
+      <Route
+        path="/organization/reports/employees"
+        element={<EmployeeReportPage />}
+      />
+      <Route
+        path="/organization/reports/attendance"
+        element={<AttendanceReportPage />}
+      />
+      <Route
+        path="/organization/reports/payroll"
+        element={<PayrollReportPage />}
+      />
+
+      <Route
+        path="/organization/profile"
+        element={<OrganizationProfilePage />}
+      />
+      <Route
+        path="/organization/settings"
+        element={<OrganizationSettingsPage />}
       />
 
       <Route

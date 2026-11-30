@@ -32,10 +32,12 @@ public interface SalaryConfigurationRepository
             SELECT s FROM SalaryConfiguration s
             WHERE s.organization.id = :organizationId
               AND s.employee.id = :employeeId
+              AND s.active = true
               AND s.effectiveFrom <= :to
               AND (s.effectiveTo IS NULL OR s.effectiveTo >= :from)
+            ORDER BY s.effectiveFrom ASC, s.id ASC
             """)
-    List<SalaryConfiguration> findCoveringForUpdate(
+    List<SalaryConfiguration> findActiveCoveringForUpdate(
             @Param("organizationId") Long organizationId,
             @Param("employeeId") Long employeeId,
             @Param("from") LocalDate from,

@@ -7,6 +7,7 @@ import com.salaryai.salaryaiapi.attendance.exception.StaleAttendanceVersionExcep
 import com.salaryai.salaryaiapi.employee.Employee;
 import com.salaryai.salaryaiapi.employee.EmployeeRepository;
 import com.salaryai.salaryaiapi.employee.EmploymentStatus;
+import com.salaryai.salaryaiapi.lock.BusinessLockService;
 import com.salaryai.salaryaiapi.organization.Organization;
 import com.salaryai.salaryaiapi.organization.OrganizationRepository;
 import org.springframework.stereotype.Service;
@@ -24,7 +25,6 @@ import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Set;
 
 /** Shared tenant lookups, timezone handling and attendance arithmetic. */
@@ -34,14 +34,8 @@ public class AttendanceDomainSupport {
 
     private static final Set<String> DAY_CODES = Set.of(
             "MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN");
-    private static final Map<String, Integer> LOCK_SALTS = Map.of(
-            "punch", 1,
-            "assignment", 2,
-            "leave", 3,
-            "settings", 4,
-            "correction", 5);
-    private static final int LOCK_MODULUS = 1_000_000_007;
 
+    private final BusinessLockService locks;
     private final EmployeeRepository employeeRepository;
     private final OrganizationRepository organizationRepository;
     private final AttendanceSettingsRepository settingsRepository;
@@ -52,6 +46,7 @@ public class AttendanceDomainSupport {
     private final AttendanceEventRepository eventRepository;
 
     public AttendanceDomainSupport(
+            BusinessLockService locks,
             EmployeeRepository employeeRepository,
             OrganizationRepository organizationRepository,
             AttendanceSettingsRepository settingsRepository,
@@ -61,6 +56,7 @@ public class AttendanceDomainSupport {
             AttendanceAuditRecordRepository auditRecordRepository,
             AttendanceEventRepository eventRepository) {
 
+        this.locks = locks;
         this.employeeRepository = employeeRepository;
         this.organizationRepository = organizationRepository;
         this.settingsRepository = settingsRepository;
@@ -128,12 +124,23 @@ public class AttendanceDomainSupport {
                         "Attendance settings are not configured for this organization."));
     }
 
-    /** Transaction-scoped advisory lock namespaced by tenant and business subject. */
+    /**
+     * Acquires an attendance fact lock. Callers must first hold the shared
+     * organization freeze so that every payroll finalization is mutually
+     * consistent with attendance mutation.
+     */
     public void acquireLock(Long organizationId, String subject, long subjectId) {
-        int salt = LOCK_SALTS.getOrDefault(subject, 0);
-        int tenantKey = (int) Math.floorMod(organizationId * 31L, LOCK_MODULUS);
-        int subjectKey = (int) Math.floorMod(subjectId * 31L + salt, LOCK_MODULUS);
-        eventRepository.acquireScopedLock(tenantKey, subjectKey);
+        locks.acquireAttendanceSubject(organizationId, subject, subjectId);
+    }
+
+    /** Acquires a configuration lock. Callers must already hold the organization lock. */
+    public void acquireConfigurationLock(Long organizationId, String subject, long subjectId) {
+        locks.acquireConfiguration(organizationId, subject, subjectId);
+    }
+
+    /** Acquires the organization-wide freeze in shared or exclusive mode. */
+    public void acquireOrganizationFreeze(Long organizationId, boolean exclusive) {
+        locks.acquireOrganizationGovernance(organizationId, exclusive);
     }
 
     public boolean isPayrollLocked(AttendanceSettings settings, LocalDate workDate) {
@@ -144,6 +151,31 @@ public class AttendanceDomainSupport {
 
     public void requirePayrollUnlocked(AttendanceSettings settings, LocalDate workDate) {
         if (isPayrollLocked(settings, workDate)) {
+            throw new AttendanceConflictException(
+                    "Attendance for this work date is payroll locked.");
+        }
+    }
+
+    /**
+     * Rejects a date range that touches any payroll-locked day. The lock is
+     * cumulative: the lock-through date and every earlier date are locked. For
+     * a valid, ordered range, that means it is unlocked exactly when its start
+     * date is strictly after the lock-through date. Null or inverted ranges are
+     * invalid requests; a locked range is a conflict.
+     */
+    public void requirePayrollUnlockedRange(
+            AttendanceSettings settings, LocalDate from, LocalDate to) {
+
+        if (settings == null) {
+            throw new InvalidAttendanceRequestException("Attendance settings are required.");
+        }
+        AttendanceRequestValidator.dateRange(from, to);
+        if (from == null || to == null) {
+            throw new InvalidAttendanceRequestException("Start date and end date are required.");
+        }
+
+        LocalDate lockThrough = settings.getPayrollLockThrough();
+        if (lockThrough != null && !from.isAfter(lockThrough)) {
             throw new AttendanceConflictException(
                     "Attendance for this work date is payroll locked.");
         }

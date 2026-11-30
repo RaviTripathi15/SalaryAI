@@ -2,6 +2,7 @@ package com.salaryai.salaryaiapi.attendance;
 
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -17,6 +18,7 @@ public interface LeaveRequestRepository extends JpaRepository<LeaveRequest, Long
     Optional<LeaveRequest> findByIdAndOrganizationId(Long id, Long organizationId);
 
     /** Additive bulk read for payroll period calculation. */
+    @EntityGraph(attributePaths = "leaveType")
     @Query("""
             SELECT l FROM LeaveRequest l
             WHERE l.organization.id = :organizationId

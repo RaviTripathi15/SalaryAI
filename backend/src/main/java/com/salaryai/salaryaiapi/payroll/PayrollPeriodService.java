@@ -1,6 +1,7 @@
 package com.salaryai.salaryaiapi.payroll;
 
 import com.salaryai.salaryaiapi.attendance.dto.PageResponse;
+import com.salaryai.salaryaiapi.organization.Organization;
 import com.salaryai.salaryaiapi.organization.OrganizationRepository;
 import com.salaryai.salaryaiapi.payroll.dto.PayrollCalculationLineResponse;
 import com.salaryai.salaryaiapi.payroll.dto.PayrollEmployeePreviewResponse;
@@ -22,8 +23,9 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.YearMonth;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Objects;
+import java.util.Map;
 
 /** Payroll period preview, finalization, history and payslip operations. */
 @Service
@@ -31,6 +33,9 @@ import java.util.Objects;
 public class PayrollPeriodService {
 
     private static final String STALE_MESSAGE = "Payroll period changed. Please reload and retry.";
+    private static final String BLOCKING_MESSAGE =
+            "Payroll period contains employees with blocking validation errors. "
+                    + "Review the preview before finalizing.";
 
     private final PayrollPeriodRepository periodRepository;
     private final PayrollRecordRepository recordRepository;
@@ -66,29 +71,37 @@ public class PayrollPeriodService {
             Long organizationId, String actor, PayrollPeriodRequest request) {
 
         validateRequest(request);
-        lockRepository.acquire("payroll-period", organizationId, periodKey(request));
+        // Organization governance is exclusive so attendance facts and salary
+        // configuration cannot change while a period is being frozen.
+        lockRepository.acquireFinalization(organizationId);
+        lockRepository.acquirePeriod(organizationId, request.year(), request.month());
 
-        PayrollPeriod period = periodRepository
-                .findByOrganizationIdAndYearAndMonth(
-                        organizationId, request.year(), request.month())
-                .orElseGet(() -> createPeriod(organizationId, actor, request));
-
-        period = periodRepository.findForUpdate(
-                        organizationId, request.year(), request.month())
-                .orElseThrow(PayrollNotFoundException::new);
+        PayrollPeriod period;
+        try {
+            period = periodRepository
+                    .findByOrganizationIdAndYearAndMonth(
+                            organizationId, request.year(), request.month())
+                    .orElseGet(() -> createPeriod(organizationId, actor, request));
+            period = periodRepository.findForUpdate(
+                            organizationId, request.year(), request.month())
+                    .orElseThrow(PayrollNotFoundException::new);
+        } catch (DataIntegrityViolationException exception) {
+            throw new PayrollConflictException(
+                    "Payroll period conflicts with an existing record.");
+        }
 
         if (period.getStatus() != PayrollStatus.DRAFT) {
             throw new PayrollConflictException("Payroll period is already finalized.");
         }
 
-        PayrollCalculationService.PeriodCalculation firstPass =
-                calculationService.calculate(organizationId, request.year(), request.month());
-        for (PayrollCalculationService.EmployeeCalculation employee : firstPass.employees()) {
-            lockRepository.acquire(
-                    "salary-config", organizationId, employee.employee().getId());
+        // Salary configurations are locked before any amount is read.
+        for (Long employeeId : calculationService.eligibleEmployeeIds(
+                organizationId, request.year(), request.month())) {
+            lockRepository.acquireSalaryConfiguration(organizationId, employeeId);
         }
         PayrollCalculationService.PeriodCalculation calculation =
-                calculationService.calculate(organizationId, request.year(), request.month());
+                calculationService.calculateForFinalization(
+                        organizationId, request.year(), request.month());
 
         YearMonth yearMonth = YearMonth.of(request.year(), request.month());
         if (calculation.attendancePayrollLockThrough() == null
@@ -98,20 +111,24 @@ public class PayrollPeriodService {
                     "Attendance must be payroll locked through the end of the period.");
         }
         if (calculation.hasBlockingErrors()) {
-            throw new PayrollConflictException(
-                    "Payroll period contains employees with missing or conflicting salary "
-                            + "configuration. Review the preview before finalizing.");
+            throw new PayrollConflictException(BLOCKING_MESSAGE);
         }
 
         period.markFinalized(actor, Instant.now());
         BigDecimal netTotal = BigDecimal.ZERO.setScale(2);
+        var organization = organizationRepository.getReferenceById(organizationId);
 
         for (PayrollCalculationService.EmployeeCalculation item : calculation.employees()) {
             PayrollCalculator.Result result = item.result();
+            if (item.configuration() == null) {
+                throw new PayrollConflictException(BLOCKING_MESSAGE);
+            }
             PayrollRecord record = new PayrollRecord(
-                    organizationRepository.getReferenceById(organizationId),
+                    organization,
                     period,
                     item.employee(),
+                    item.employee().getEmployeeCode(),
+                    item.employee().getFirstName() + " " + item.employee().getLastName(),
                     PayrollStatus.FINALIZED,
                     item.configuration().getCurrency(),
                     PayrollCalculator.FORMULA_VERSION,
@@ -123,22 +140,18 @@ public class PayrollPeriodService {
                     item.configuration().getAttendanceUnitsPerMonth(),
                     item.payableUnits(),
                     item.unpaidAbsenceUnits(),
+                    item.paidLeaveUnits(),
+                    item.unpaidLeaveUnits(),
                     result.totalEarnings(),
                     result.grossEarnings(),
                     result.unpaidAbsenceDeduction(),
                     result.totalDeductions(),
                     result.netPayable(),
-                    String.join(",", item.warnings()));
+                    joinCodes(item.warnings()));
 
-            for (PayrollCalculator.Component component : item.earnings()) {
-                record.addSnapshotLine(new PayrollSnapshotLine(
-                        organizationRepository.getReferenceById(organizationId),
-                        SalaryComponentType.EARNING, component.name(), component.amount()));
-            }
-            for (PayrollCalculator.Component component : item.deductions()) {
-                record.addSnapshotLine(new PayrollSnapshotLine(
-                        organizationRepository.getReferenceById(organizationId),
-                        SalaryComponentType.DEDUCTION, component.name(), component.amount()));
+            addSnapshotLines(record, organization, item);
+            for (PayrollCalculationService.SalarySegment segment : item.segments()) {
+                record.addSegment(toSegment(organization, segment));
             }
 
             recordRepository.saveScoped(record, organizationId);
@@ -162,8 +175,14 @@ public class PayrollPeriodService {
     public PayrollPeriodResponse markPaid(
             Long organizationId, Long periodId, String actor, Long version) {
 
-        lockRepository.acquire("payroll-period", organizationId, periodId);
-        PayrollPeriod period = requirePeriod(organizationId, periodId);
+        lockRepository.acquireFinalization(organizationId);
+        PayrollPeriod initial = requirePeriod(organizationId, periodId);
+        lockRepository.acquirePeriod(organizationId, initial.getYear(), initial.getMonth());
+        PayrollPeriod period = periodRepository
+                .findForUpdate(organizationId, initial.getYear(), initial.getMonth())
+                .filter(candidate -> periodId.equals(candidate.getId()))
+                .orElseThrow(PayrollNotFoundException::new);
+
         if (version == null || !version.equals(period.getVersion())) {
             throw new PayrollConflictException(STALE_MESSAGE);
         }
@@ -238,16 +257,9 @@ public class PayrollPeriodService {
     private PayrollPeriod createPeriod(
             Long organizationId, String actor, PayrollPeriodRequest request) {
 
-        try {
-            return periodRepository.saveAndFlush(new PayrollPeriod(
-                    organizationRepository.getReferenceById(organizationId),
-                    request.year(), request.month(), actor));
-        } catch (DataIntegrityViolationException exception) {
-            return periodRepository.findByOrganizationIdAndYearAndMonth(
-                            organizationId, request.year(), request.month())
-                    .orElseThrow(() -> new PayrollConflictException(
-                            "Payroll period conflicts with an existing record."));
-        }
+        return periodRepository.save(new PayrollPeriod(
+                organizationRepository.getReferenceById(organizationId),
+                request.year(), request.month(), actor));
     }
 
     private PayrollPeriod requirePeriod(Long organizationId, Long periodId) {
@@ -276,8 +288,77 @@ public class PayrollPeriodService {
         PayrollValidator.yearMonth(request.year(), request.month());
     }
 
-    private static long periodKey(PayrollPeriodRequest request) {
-        return (long) request.year() * 12L + request.month();
+    private static void addSnapshotLines(
+            PayrollRecord record,
+            Organization organization,
+            PayrollCalculationService.EmployeeCalculation item) {
+
+        Map<String, BigDecimal> amounts = new LinkedHashMap<>();
+        for (PayrollCalculationService.SalarySegment segment : item.segments()) {
+            for (PayrollCalculator.Component component : segment.earnings()) {
+                accumulate(amounts, SalaryComponentType.EARNING, component);
+            }
+            for (PayrollCalculator.Component component : segment.deductions()) {
+                accumulate(amounts, SalaryComponentType.DEDUCTION, component);
+            }
+        }
+        for (Map.Entry<String, BigDecimal> entry : amounts.entrySet()) {
+            String[] parts = entry.getKey().split(":", 2);
+            record.addSnapshotLine(new PayrollSnapshotLine(
+                    organization,
+                    SalaryComponentType.valueOf(parts[0]),
+                    parts[1],
+                    entry.getValue().setScale(2)));
+        }
+    }
+
+    private static void accumulate(
+            Map<String, BigDecimal> amounts,
+            SalaryComponentType type,
+            PayrollCalculator.Component component) {
+
+        String key = type.name() + ":" + component.name();
+        BigDecimal current = amounts.get(key);
+        BigDecimal amount = component.amount() == null
+                ? BigDecimal.ZERO.setScale(2) : component.amount().setScale(2);
+        amounts.put(key, current == null ? amount : current.add(amount));
+    }
+
+    private static PayrollRecordSegment toSegment(
+            Organization organization, PayrollCalculationService.SalarySegment segment) {
+
+        SalaryConfiguration configuration = segment.configuration();
+        PayrollCalculator.Result result = segment.result();
+        return new PayrollRecordSegment(
+                organization,
+                segment.sequence(),
+                segment.fromInclusive(),
+                segment.toExclusive(),
+                configuration.getId(),
+                segment.configurationVersion(),
+                configuration.getEffectiveFrom(),
+                configuration.getEffectiveTo(),
+                configuration.getCurrency(),
+                configuration.getPaymentFrequency(),
+                configuration.getBasicSalary(),
+                configuration.getAttendanceUnitsPerMonth(),
+                segment.chargeableUnits(),
+                segment.payableUnits(),
+                segment.unpaidAbsenceUnits(),
+                segment.paidLeaveUnits(),
+                segment.unpaidLeaveUnits(),
+                result.basicSalary(),
+                result.totalEarnings(),
+                result.grossEarnings(),
+                result.unpaidAbsenceDeduction(),
+                result.totalDeductions(),
+                result.netPayable(),
+                joinCodes(segment.warnings()),
+                joinCodes(segment.errors()));
+    }
+
+    private static String joinCodes(List<String> codes) {
+        return codes == null ? "" : String.join(",", codes);
     }
 
     private static PayrollPreviewResponse toPreview(
@@ -334,4 +415,5 @@ public class PayrollPeriodService {
                 List.copyOf(employees),
                 calculation.periodWarnings());
     }
+
 }

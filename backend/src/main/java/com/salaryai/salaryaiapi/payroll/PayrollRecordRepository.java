@@ -7,6 +7,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.math.BigDecimal;
+import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -25,6 +26,22 @@ public interface PayrollRecordRepository extends JpaRepository<PayrollRecord, Lo
             Long organizationId, Long periodId, Pageable pageable);
 
     long countByOrganizationIdAndPeriodId(Long organizationId, Long periodId);
+
+    boolean existsByOrganizationIdAndSalaryConfigurationIdAndStatusIn(
+            Long organizationId,
+            Long salaryConfigurationId,
+            Collection<PayrollStatus> statuses);
+
+    @Query("""
+            SELECT COUNT(segment) > 0 FROM PayrollRecordSegment segment
+            WHERE segment.organization.id = :organizationId
+              AND segment.salaryConfigurationId = :salaryConfigurationId
+              AND segment.payrollRecord.status IN :statuses
+            """)
+    boolean existsFinalizedSegmentByConfigurationId(
+            @Param("organizationId") Long organizationId,
+            @Param("salaryConfigurationId") Long salaryConfigurationId,
+            @Param("statuses") Collection<PayrollStatus> statuses);
 
     @Query("""
             SELECT COALESCE(SUM(r.netAmount), 0) FROM PayrollRecord r

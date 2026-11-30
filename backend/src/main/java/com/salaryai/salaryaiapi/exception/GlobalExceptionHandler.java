@@ -14,6 +14,15 @@ import com.salaryai.salaryaiapi.payroll.exception.InvalidPayrollRequestException
 import com.salaryai.salaryaiapi.payroll.exception.PayrollConflictException;
 import com.salaryai.salaryaiapi.payroll.exception.PayrollNotFoundException;
 import com.salaryai.salaryaiapi.payroll.exception.UnauthorizedPayrollAccessException;
+import com.salaryai.salaryaiapi.organization.OrganizationProfileService.DuplicateProfileEmailException;
+import com.salaryai.salaryaiapi.organization.OrganizationProfileService.InvalidProfileException;
+import com.salaryai.salaryaiapi.organization.OrganizationProfileService.ProfileNotFoundException;
+import com.salaryai.salaryaiapi.organization.OrganizationProfileService.StaleProfileVersionException;
+import com.salaryai.salaryaiapi.organization.OrganizationProfileService.UnauthorizedProfileAccessException;
+import com.salaryai.salaryaiapi.report.exception.InvalidReportRequestException;
+import com.salaryai.salaryaiapi.report.exception.ReportExportTooLargeException;
+import com.salaryai.salaryaiapi.report.exception.ReportNotFoundException;
+import com.salaryai.salaryaiapi.report.exception.UnauthorizedReportAccessException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -193,6 +202,87 @@ public class GlobalExceptionHandler {
         return ResponseEntity
                 .status(HttpStatus.FORBIDDEN)
                 .body(Map.of("error", UnauthorizedPayrollAccessException.MESSAGE));
+    }
+
+    @ExceptionHandler(InvalidReportRequestException.class)
+    public ResponseEntity<Map<String, String>> handleInvalidReportRequest(
+            InvalidReportRequestException exception) {
+
+        return ResponseEntity
+                .badRequest()
+                .body(Map.of("error", exception.getMessage()));
+    }
+
+    @ExceptionHandler(ReportExportTooLargeException.class)
+    public ResponseEntity<Map<String, String>> handleReportExportTooLarge(
+            ReportExportTooLargeException exception) {
+
+        return ResponseEntity
+                .badRequest()
+                .body(Map.of("error", exception.getMessage()));
+    }
+
+    @ExceptionHandler(ReportNotFoundException.class)
+    public ResponseEntity<Map<String, String>> handleReportNotFound(
+            ReportNotFoundException exception) {
+
+        return ResponseEntity
+                .status(HttpStatus.NOT_FOUND)
+                .body(Map.of("error", ReportNotFoundException.MESSAGE));
+    }
+
+    @ExceptionHandler(UnauthorizedReportAccessException.class)
+    public ResponseEntity<Map<String, String>> handleUnauthorizedReportAccess(
+            UnauthorizedReportAccessException exception) {
+
+        return ResponseEntity
+                .status(HttpStatus.FORBIDDEN)
+                .body(Map.of("error", UnauthorizedReportAccessException.MESSAGE));
+    }
+
+    @ExceptionHandler(ProfileNotFoundException.class)
+    public ResponseEntity<Map<String, String>> handleProfileNotFound(
+            ProfileNotFoundException exception) {
+
+        return ResponseEntity
+                .status(HttpStatus.NOT_FOUND)
+                .body(Map.of("error", ProfileNotFoundException.MESSAGE));
+    }
+
+    @ExceptionHandler(InvalidProfileException.class)
+    public ResponseEntity<Map<String, String>> handleInvalidProfile(
+            InvalidProfileException exception) {
+
+        return ResponseEntity
+                .badRequest()
+                .body(Map.of("error", exception.getMessage()));
+    }
+
+    @ExceptionHandler(DuplicateProfileEmailException.class)
+    public ResponseEntity<Map<String, String>> handleDuplicateProfileEmail(
+            DuplicateProfileEmailException exception) {
+
+        return ResponseEntity
+                .status(HttpStatus.CONFLICT)
+                .body(Map.of("error", DuplicateProfileEmailException.MESSAGE));
+    }
+
+    @ExceptionHandler(StaleProfileVersionException.class)
+    public ResponseEntity<Map<String, String>> handleStaleProfileVersion(
+            StaleProfileVersionException exception) {
+
+        return ResponseEntity
+                .status(HttpStatus.CONFLICT)
+                .body(Map.of("error", StaleProfileVersionException.MESSAGE));
+    }
+
+    @ExceptionHandler(UnauthorizedProfileAccessException.class)
+    public ResponseEntity<Map<String, String>> handleUnauthorizedProfileAccess(
+            UnauthorizedProfileAccessException exception) {
+
+        return ResponseEntity
+                .status(HttpStatus.FORBIDDEN)
+                .body(Map.of("error", UnauthorizedProfileAccessException.MESSAGE));
     }
 
     @ExceptionHandler({

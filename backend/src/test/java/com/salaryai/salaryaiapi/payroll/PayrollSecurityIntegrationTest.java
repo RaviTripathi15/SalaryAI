@@ -2,6 +2,7 @@ package com.salaryai.salaryaiapi.payroll;
 
 import tools.jackson.databind.ObjectMapper;
 import com.salaryai.salaryaiapi.attendance.AttendanceSettingsRepository;
+import com.salaryai.salaryaiapi.attendance.DailyAttendanceRepository;
 import com.salaryai.salaryaiapi.employee.EmployeeRepository;
 import com.salaryai.salaryaiapi.organization.Organization;
 import com.salaryai.salaryaiapi.organization.OrganizationRepository;
@@ -47,6 +48,9 @@ class PayrollSecurityIntegrationTest {
     private AttendanceSettingsRepository attendanceSettingsRepository;
 
     @Autowired
+    private DailyAttendanceRepository dailyAttendanceRepository;
+
+    @Autowired
     private SalaryConfigurationRepository salaryConfigurationRepository;
 
     @Autowired
@@ -80,6 +84,8 @@ class PayrollSecurityIntegrationTest {
         configurationId = PayrollTestFixtures.salaryConfiguration(
                 salaryConfigurationRepository, organization, employee,
                 new BigDecimal("10000.00"), 22).getId();
+        PayrollTestFixtures.workingDayAttendance(
+                dailyAttendanceRepository, organization, employee);
 
         periodService.finalizePeriod(
                 organization.getId(), organization.getEmail(),

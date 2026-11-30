@@ -5,6 +5,7 @@ import com.salaryai.salaryaiapi.employee.Employee;
 import com.salaryai.salaryaiapi.organization.Organization;
 import com.salaryai.salaryaiapi.payroll.PayrollPeriod;
 import com.salaryai.salaryaiapi.payroll.PayrollRecord;
+import com.salaryai.salaryaiapi.payroll.PayrollRecordSegment;
 import com.salaryai.salaryaiapi.payroll.PayrollSnapshotLine;
 import com.salaryai.salaryaiapi.payroll.SalaryComponent;
 import com.salaryai.salaryaiapi.payroll.SalaryConfiguration;
@@ -25,6 +26,9 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
 
 import javax.sql.DataSource;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -71,7 +75,16 @@ class AttendanceMigrationTest {
     }
 
     @Test
-    void migrationsApplyInDedicatedSchemaAndHibernateMappingIsValid() throws SQLException {
+    void migrationsApplyInDedicatedSchemaAndHibernateMappingIsValid()
+            throws IOException, SQLException {
+
+        // H-05: inspect the migration source before Flyway runs. Flyway executes
+        // classpath:db/migration into this class's random dedicated schema, so
+        // the SQL text is available without a second database connection. The
+        // no-Spring/no-database runner for these same checks is
+        // V6MigrationCompatibilityTest.
+        assertV6PreflightSource();
+
         Flyway flyway = Flyway.configure()
                 .dataSource(dataSource)
                 .locations("classpath:db/migration")
@@ -80,7 +93,7 @@ class AttendanceMigrationTest {
                 .validateOnMigrate(true)
                 .load();
 
-        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(5);
+        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(7);
 
         try (Connection connection = dataSource.getConnection()) {
             assertIsolatedTestDatabase(connection);
@@ -88,6 +101,50 @@ class AttendanceMigrationTest {
         }
 
         validateHibernateMapping();
+    }
+
+    /**
+     * H-05 source-level guard for the V6 preflight. It verifies ordering and
+     * intent only; runtime proof with inconsistent legacy rows is deferred to
+     * the opt-in isolated-database test in V6MigrationCompatibilityTest.
+     */
+    static void assertV6PreflightSource() throws IOException {
+        String sql;
+        try (InputStream resource = AttendanceMigrationTest.class
+                .getResourceAsStream("/db/migration/V6__payroll_audit.sql")) {
+            assertThat(resource).as("V6 migration resource").isNotNull();
+            sql = new String(resource.readAllBytes(), StandardCharsets.UTF_8);
+        }
+        String compact = sql.replaceAll("\\s+", " ");
+
+        int preflight = compact.indexOf("DO $$");
+        int backfill = compact.indexOf("UPDATE payroll_records r");
+        int notNull = compact.indexOf("ALTER COLUMN employee_code SET NOT NULL");
+        assertThat(preflight).as("preflight DO block").isGreaterThanOrEqualTo(0);
+        assertThat(backfill).as("tenant-matched backfill").isGreaterThan(preflight);
+        assertThat(notNull).as("NOT NULL transition").isGreaterThan(backfill);
+
+        assertThat(compact).contains(
+                "LEFT JOIN employees e ON e.id = r.employee_id",
+                "count(*) FILTER (WHERE e.id IS NULL)",
+                "e.organization_id IS DISTINCT FROM r.organization_id",
+                "RAISE EXCEPTION",
+                "V6 payroll audit preflight failed",
+                "no payroll rows were reassigned or deleted");
+
+        // Existing V6 backfill, constraints and segment table are preserved.
+        assertThat(compact).contains(
+                "e.id = r.employee_id",
+                "e.organization_id = r.organization_id",
+                "fk_payroll_record_salary_configuration",
+                "ck_payroll_record_net_amount",
+                "payroll_record_segments");
+        assertThat(compact).doesNotContain(
+                "DELETE FROM payroll_records",
+                "UPDATE employees",
+                "SET net_amount",
+                "SET basic_salary",
+                "SET payable_units");
     }
 
     private void assertMigratedSchema(Connection connection) throws SQLException {
@@ -121,6 +178,7 @@ class AttendanceMigrationTest {
                 "payroll_periods",
                 "payroll_records",
                 "payroll_snapshot_lines",
+                "payroll_record_segments",
                 "flyway_schema_history");
         assertThat(tables).noneMatch(table -> table.toLowerCase().contains("month"));
 
@@ -138,7 +196,7 @@ class AttendanceMigrationTest {
                 }
             }
         }
-        assertThat(versions).containsExactly("1", "2", "3", "4", "5");
+        assertThat(versions).containsExactly("1", "2", "3", "4", "5", "6", "7");
 
         Map<String, String> columnTypes = new HashMap<>();
         try (PreparedStatement statement = connection.prepareStatement(
@@ -172,18 +230,157 @@ class AttendanceMigrationTest {
                 "payroll_records.payable_units", "numeric");
         assertThat(columnTypes).containsEntry(
                 "payroll_periods.finalized_at", "timestamp with time zone");
+        assertThat(columnTypes).containsEntry("payroll_records.employee_code", "character varying");
+        assertThat(columnTypes).containsEntry("payroll_records.employee_name", "character varying");
+        assertThat(columnTypes).containsEntry("payroll_records.paid_leave_units", "numeric");
+        assertThat(columnTypes).containsEntry("payroll_records.unpaid_leave_units", "numeric");
+        assertThat(columnTypes).containsEntry(
+                "payroll_record_segments.chargeable_units", "numeric");
+        assertThat(columnTypes).containsEntry(
+                "payroll_record_segments.salary_configuration_version", "bigint");
+        assertNumericColumn(connection, "salary_configurations", "basic_salary", 19, 2);
+        assertNumericColumn(connection, "payroll_records", "net_amount", 19, 2);
+        assertNumericColumn(connection, "payroll_records", "paid_leave_units", 7, 2);
+        assertNumericColumn(connection, "payroll_records", "unpaid_leave_units", 7, 2);
+        assertNumericColumn(connection, "payroll_record_segments", "chargeable_units", 7, 2);
+        assertColumnNotNull(connection, "payroll_records", "employee_code");
+        assertColumnNotNull(connection, "payroll_record_segments", "salary_configuration_id");
 
-        boolean hasSettingsUniqueConstraint;
+        assertThat(hasConstraint(
+                connection, "attendance_settings", "uk_attendance_settings_organization"))
+                .isTrue();
+        assertThat(hasConstraint(
+                connection, "payroll_records", "fk_payroll_record_salary_configuration"))
+                .isTrue();
+        assertThat(hasConstraint(
+                connection, "payroll_records", "ck_payroll_record_leave_units"))
+                .isTrue();
+        assertThat(hasConstraint(
+                connection, "payroll_records", "ck_payroll_record_net_amount"))
+                .isTrue();
+        assertThat(hasConstraint(
+                connection, "payroll_record_segments", "uk_payroll_record_segment_sequence"))
+                .isTrue();
+        assertThat(hasConstraint(
+                connection, "payroll_record_segments", "ck_payroll_segment_units"))
+                .isTrue();
+        assertThat(hasConstraint(
+                connection, "payroll_record_segments", "ck_payroll_segment_amounts"))
+                .isTrue();
+        assertThat(hasConstraint(
+                connection, "payroll_record_segments", "ck_payroll_segment_currency"))
+                .isTrue();
+        assertThat(hasConstraint(
+                connection, "payroll_record_segments", "ck_payroll_segment_frequency"))
+                .isTrue();
+        assertThat(constraintDefinition(
+                connection, "payroll_records", "fk_payroll_record_salary_configuration"))
+                .contains("NOT VALID");
+        assertThat(constraintDefinition(
+                connection, "payroll_records", "ck_payroll_record_net_amount"))
+                .contains("formula_version", "net_amount");
+
+        // Phase 6 reporting/profile additions (V7).
+        assertThat(columnTypes).containsEntry("organizations.version", "bigint");
+        assertColumnNotNull(connection, "organizations", "version");
+        assertThat(hasIndex(
+                connection, "attendance_events",
+                "idx_attendance_events_org_date_employee_time")).isTrue();
+        assertThat(hasIndex(
+                connection, "payroll_records",
+                "idx_payroll_records_org_employee_period")).isTrue();
+        assertThat(hasIndex(
+                connection, "payroll_records",
+                "idx_payroll_records_org_config_status")).isTrue();
+        assertThat(hasIndex(
+                connection, "payroll_record_segments",
+                "idx_payroll_segments_org_config")).isTrue();
+        assertThat(hasIndex(
+                connection, "payroll_snapshot_lines",
+                "idx_payroll_snapshot_lines_org_record")).isTrue();
+    }
+
+    private void assertNumericColumn(
+            Connection connection, String table, String column, int precision, int scale)
+            throws SQLException {
+
         try (PreparedStatement statement = connection.prepareStatement(
-                "SELECT 1 FROM information_schema.table_constraints "
-                        + "WHERE table_schema = ? AND table_name = 'attendance_settings' "
-                        + "AND constraint_name = 'uk_attendance_settings_organization'")) {
+                "SELECT numeric_precision, numeric_scale FROM information_schema.columns "
+                        + "WHERE table_schema = ? AND table_name = ? AND column_name = ?")) {
             statement.setString(1, SCHEMA);
+            statement.setString(2, table);
+            statement.setString(3, column);
             try (ResultSet rows = statement.executeQuery()) {
-                hasSettingsUniqueConstraint = rows.next();
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getInt(1)).isEqualTo(precision);
+                assertThat(rows.getInt(2)).isEqualTo(scale);
             }
         }
-        assertThat(hasSettingsUniqueConstraint).isTrue();
+    }
+
+    private void assertColumnNotNull(Connection connection, String table, String column)
+            throws SQLException {
+
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT is_nullable FROM information_schema.columns "
+                        + "WHERE table_schema = ? AND table_name = ? AND column_name = ?")) {
+            statement.setString(1, SCHEMA);
+            statement.setString(2, table);
+            statement.setString(3, column);
+            try (ResultSet rows = statement.executeQuery()) {
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getString(1)).isEqualTo("NO");
+            }
+        }
+    }
+
+    private String constraintDefinition(Connection connection, String table, String constraint)
+            throws SQLException {
+
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c "
+                        + "JOIN pg_class t ON t.oid = c.conrelid "
+                        + "JOIN pg_namespace n ON n.oid = t.relnamespace "
+                        + "WHERE n.nspname = ? AND t.relname = ? AND c.conname = ?")) {
+            statement.setString(1, SCHEMA);
+            statement.setString(2, table);
+            statement.setString(3, constraint);
+            try (ResultSet rows = statement.executeQuery()) {
+                assertThat(rows.next()).isTrue();
+                return rows.getString(1);
+            }
+        }
+    }
+
+    private boolean hasConstraint(Connection connection, String table, String constraint)
+            throws SQLException {
+
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT 1 FROM information_schema.table_constraints "
+                        + "WHERE table_schema = ? AND table_name = ? "
+                        + "AND constraint_name = ?")) {
+            statement.setString(1, SCHEMA);
+            statement.setString(2, table);
+            statement.setString(3, constraint);
+            try (ResultSet rows = statement.executeQuery()) {
+                return rows.next();
+            }
+        }
+    }
+
+    private boolean hasIndex(Connection connection, String table, String index)
+            throws SQLException {
+
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT 1 FROM pg_indexes WHERE schemaname = ? "
+                        + "AND tablename = ? AND indexname = ?")) {
+            statement.setString(1, SCHEMA);
+            statement.setString(2, table);
+            statement.setString(3, index);
+            try (ResultSet rows = statement.executeQuery()) {
+                return rows.next();
+            }
+        }
     }
 
     private void validateHibernateMapping() {
@@ -217,6 +414,7 @@ class AttendanceMigrationTest {
             sources.addAnnotatedClass(SalaryComponent.class);
             sources.addAnnotatedClass(PayrollPeriod.class);
             sources.addAnnotatedClass(PayrollRecord.class);
+            sources.addAnnotatedClass(PayrollRecordSegment.class);
             sources.addAnnotatedClass(PayrollSnapshotLine.class);
 
             Metadata metadata = sources.buildMetadata();

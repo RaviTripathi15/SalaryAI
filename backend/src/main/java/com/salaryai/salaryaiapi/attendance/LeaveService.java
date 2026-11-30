@@ -45,9 +45,10 @@ public class LeaveService {
         }
 
         var employee = support.requireEmployee(organizationId, request.employeeId());
+        support.acquireOrganizationFreeze(organizationId, false);
         support.acquireLock(organizationId, "leave", employee.getId());
-        support.requirePayrollUnlocked(
-                support.requireSettings(organizationId), request.startDate());
+        support.requirePayrollUnlockedRange(
+                support.requireSettings(organizationId), request.startDate(), request.endDate());
         var leaveType = support.requireLeaveType(organizationId, request.leaveTypeId());
         if (!leaveType.isActive()) {
             throw new AttendanceConflictException("This leave type is not active.");
@@ -110,6 +111,9 @@ public class LeaveService {
             Long organizationId, Long leaveRequestId, String actor, long version) {
 
         LeaveRequest request = requireRequest(organizationId, leaveRequestId);
+        support.acquireOrganizationFreeze(organizationId, false);
+        support.acquireLock(organizationId, "leave", request.getEmployee().getId());
+        request = requireRequest(organizationId, leaveRequestId);
         support.validateVersion(version, request.getVersion());
         if (request.getStatus() != LeaveStatus.PENDING) {
             throw new AttendanceConflictException("Only pending leave requests can be decided.");
@@ -128,6 +132,9 @@ public class LeaveService {
             Long organizationId, Long leaveRequestId, String actor, long version) {
 
         LeaveRequest request = requireRequest(organizationId, leaveRequestId);
+        support.acquireOrganizationFreeze(organizationId, false);
+        support.acquireLock(organizationId, "leave", request.getEmployee().getId());
+        request = requireRequest(organizationId, leaveRequestId);
         support.validateVersion(version, request.getVersion());
         if (request.getStatus() != LeaveStatus.PENDING) {
             throw new AttendanceConflictException("Only pending leave requests can be decided.");
@@ -145,6 +152,9 @@ public class LeaveService {
             Long organizationId, Long leaveRequestId, String actor, long version) {
 
         LeaveRequest request = requireRequest(organizationId, leaveRequestId);
+        support.acquireOrganizationFreeze(organizationId, false);
+        support.acquireLock(organizationId, "leave", request.getEmployee().getId());
+        request = requireRequest(organizationId, leaveRequestId);
         support.validateVersion(version, request.getVersion());
         if (request.getStatus() != LeaveStatus.PENDING) {
             throw new AttendanceConflictException("Only pending leave requests can be cancelled.");
@@ -159,8 +169,10 @@ public class LeaveService {
     }
 
     private void requireUnlocked(Long organizationId, LeaveRequest leaveRequest) {
-        support.requirePayrollUnlocked(
-                support.requireSettings(organizationId), leaveRequest.getStartDate());
+        support.requirePayrollUnlockedRange(
+                support.requireSettings(organizationId),
+                leaveRequest.getStartDate(),
+                leaveRequest.getEndDate());
     }
 
     private LeaveRequest requireRequest(Long organizationId, Long leaveRequestId) {

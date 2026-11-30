@@ -183,6 +183,81 @@ describe('PayrollConfigurationPage', () => {
     view.unmount()
   })
 
+  it('validates the effective range and attendance units before calling the API', async () => {
+    const view = renderPage(
+      <PayrollConfigurationPage />,
+      '/organization/payroll/configurations',
+    )
+    await settle()
+
+    setSelect(view.container, 'config-employee', '11')
+    setInput(view.container, 'config-currency', 'USD')
+    setInput(view.container, 'config-basic', '22000.00')
+    setInput(view.container, 'config-units', '22')
+    setInput(view.container, 'config-effective-from', '2026-06-01')
+    setInput(view.container, 'config-effective-to', '2026-05-31')
+    submitForm(view.container)
+    await settle()
+    expect(pageText(view.container)).toContain(
+      'Effective to must not be before effective from.',
+    )
+    expect(apiMocks.createSalaryConfiguration).not.toHaveBeenCalled()
+
+    setInput(view.container, 'config-units', '0')
+    submitForm(view.container)
+    await settle()
+    expect(pageText(view.container)).toContain(
+      'Attendance units per month must be between 1 and 31.',
+    )
+    expect(apiMocks.createSalaryConfiguration).not.toHaveBeenCalled()
+
+    setInput(view.container, 'config-units', '32')
+    submitForm(view.container)
+    await settle()
+    expect(pageText(view.container)).toContain(
+      'Attendance units per month must be between 1 and 31.',
+    )
+    expect(apiMocks.createSalaryConfiguration).not.toHaveBeenCalled()
+
+    setInput(view.container, 'config-units', '31')
+    setInput(view.container, 'config-effective-to', '2026-12-31')
+    submitForm(view.container)
+    await settle()
+    expect(apiMocks.createSalaryConfiguration).toHaveBeenCalledWith(
+      expect.objectContaining({
+        attendanceUnitsPerMonth: 31,
+        effectiveTo: '2026-12-31',
+      }),
+    )
+    view.unmount()
+  })
+
+  it.each([
+    'Salary configuration changed. Please reload and retry.',
+    'Finalized payroll periods cannot be changed.',
+  ])('surfaces safe update conflict "%s"', async (message) => {
+    apiMocks.updateSalaryConfiguration.mockRejectedValueOnce(
+      new PayrollApiError(409, message),
+    )
+
+    const view = renderPage(
+      <PayrollConfigurationPage />,
+      '/organization/payroll/configurations',
+    )
+    await settle()
+    clickButton(view.container, 'Edit')
+    submitForm(view.container)
+    await settle()
+
+    expect(apiMocks.updateSalaryConfiguration).toHaveBeenCalledWith(
+      30,
+      expect.objectContaining({ version: 3 }),
+    )
+    expect(pageText(view.container)).toContain(message)
+    expect(pageText(view.container)).not.toContain('db host=')
+    view.unmount()
+  })
+
   it('surfaces safe server conflicts and confirms deactivation', async () => {
     apiMocks.createSalaryConfiguration.mockRejectedValueOnce(
       new PayrollApiError(
@@ -287,6 +362,88 @@ describe('PayrollPeriodPage', () => {
     view.unmount()
   })
 
+  it('disables finalization for blocking attendance errors and shows safe labels', async () => {
+    apiMocks.previewPayrollPeriod.mockResolvedValueOnce({
+      ...samplePreview,
+      periodWarnings: [],
+      employees: [
+        {
+          ...samplePreview.employees[0],
+          errors: [
+            'MISSING_DAILY_ATTENDANCE_RECORDS',
+            'INCOMPLETE_ATTENDANCE_RECORDS',
+          ],
+          warnings: [],
+        },
+      ],
+    })
+
+    const view = renderPage(
+      <PayrollPeriodPage />,
+      '/organization/payroll/periods',
+    )
+    await settle()
+    submitForm(view.container)
+    await settle()
+
+    const text = pageText(view.container)
+    expect(text).toContain('Some working days have no daily attendance record.')
+    expect(text).toContain(
+      'Some attendance records are incomplete. Correct them before finalizing.',
+    )
+    expect(text).toContain('Resolve employee errors before finalizing')
+    expect(text).not.toContain('MISSING_DAILY_ATTENDANCE_RECORDS')
+    expect(text).not.toContain('INCOMPLETE_ATTENDANCE_RECORDS')
+
+    const finalizeButton = Array.from(
+      view.container.querySelectorAll('button'),
+    ).find((button) => button.textContent?.trim() === 'Finalize period')
+    expect(finalizeButton?.disabled).toBe(true)
+    expect(apiMocks.finalizePayrollPeriod).not.toHaveBeenCalled()
+    view.unmount()
+  })
+
+  it('allows finalization when unpaid leave is only a warning', async () => {
+    apiMocks.previewPayrollPeriod.mockResolvedValueOnce({
+      ...samplePreview,
+      employees: [
+        {
+          ...samplePreview.employees[0],
+          errors: [],
+          warnings: ['UNPAID_LEAVE_DEDUCTED'],
+        },
+      ],
+    })
+
+    const view = renderPage(
+      <PayrollPeriodPage />,
+      '/organization/payroll/periods',
+    )
+    await settle()
+    submitForm(view.container)
+    await settle()
+
+    expect(pageText(view.container)).toContain('2.0')
+    expect(pageText(view.container)).toContain(
+      'Approved unpaid leave was deducted.',
+    )
+    expect(pageText(view.container)).not.toContain(
+      'Resolve employee errors before finalizing',
+    )
+
+    clickButton(view.container, 'Finalize period')
+    await settle()
+    expect(view.container.querySelector('[role="dialog"]')).not.toBeNull()
+    click(view.container, '[role="dialog"] .employee-danger-button')
+    await settle()
+    expect(apiMocks.finalizePayrollPeriod).toHaveBeenCalledWith({
+      year: 2026,
+      month: 6,
+    })
+    expect(pageText(view.container)).toContain('finalized successfully')
+    view.unmount()
+  })
+
   it('shows safe preview validation errors', async () => {
     apiMocks.previewPayrollPeriod.mockRejectedValueOnce(
       new PayrollApiError(400, 'Attendance settings are required before payroll can be calculated.'),
@@ -343,6 +500,48 @@ describe('PayrollHistoryPage', () => {
 
     expect(apiMocks.markPayrollPeriodPaid).toHaveBeenCalledWith(50, 1)
     expect(pageText(view.container)).toContain('marked as paid outside SalaryAI')
+    view.unmount()
+  })
+
+  it('surfaces safe mark-paid conflicts without raw details', async () => {
+    apiMocks.markPayrollPeriodPaid.mockRejectedValueOnce(
+      new PayrollApiError(409, 'Payroll period conflicts with an existing record.'),
+    )
+
+    const view = renderPage(
+      <PayrollHistoryPage />,
+      '/organization/payroll/history',
+    )
+    await settle()
+    clickButton(view.container, 'Mark paid')
+    await settle()
+    click(view.container, '[role="dialog"] .employee-danger-button')
+    await settle()
+
+    expect(pageText(view.container)).toContain(
+      'Payroll period conflicts with an existing record.',
+    )
+    expect(pageText(view.container)).not.toContain('db host=')
+    view.unmount()
+  })
+
+  it('redirects on a 401 session failure while marking paid', async () => {
+    apiMocks.markPayrollPeriodPaid.mockRejectedValueOnce(
+      new PayrollApiError(401, 'raw session details'),
+    )
+
+    const view = renderPage(
+      <PayrollHistoryPage />,
+      '/organization/payroll/history',
+    )
+    await settle()
+    clickButton(view.container, 'Mark paid')
+    await settle()
+    click(view.container, '[role="dialog"] .employee-danger-button')
+    await settle()
+
+    expect(pageText(view.container)).toContain('Sign in page')
+    expect(pageText(view.container)).not.toContain('raw session details')
     view.unmount()
   })
 
