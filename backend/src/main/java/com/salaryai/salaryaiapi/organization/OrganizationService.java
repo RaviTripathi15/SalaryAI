@@ -8,6 +8,7 @@ import java.util.Map;
 import com.salaryai.salaryaiapi.attendance.AttendanceDomainSupport;
 import com.salaryai.salaryaiapi.attendance.AuditAction;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -150,12 +151,17 @@ public Organization updateOrganizationProfile(
     organization.setName(normalizeName(name));
     organization.setEmail(normalizedEmail);
     organization.setPhone(phone == null ? null : phone.trim());
-    // Flush so the @Version increment is visible in the API response.
-    Organization saved = organizationRepository.saveAndFlush(organization);
-    audit(organizationId, "ORGANIZATION", organizationId,
-            AuditAction.ORGANIZATION_PROFILE_UPDATED, currentActor(),
-            "Organization profile updated.");
-    return saved;
+    try {
+        // Flush so the @Version increment is visible in the API response and
+        // the database version check closes the read/update race window.
+        Organization saved = organizationRepository.saveAndFlush(organization);
+        audit(organizationId, "ORGANIZATION", organizationId,
+                AuditAction.ORGANIZATION_PROFILE_UPDATED, currentActor(),
+                "Organization profile updated.");
+        return saved;
+    } catch (OptimisticLockingFailureException e) {
+        throw new OrganizationProfileService.StaleProfileVersionException();
+    }
 }
 
     private void audit(

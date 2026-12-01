@@ -7,6 +7,7 @@ import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.CellStyle;
 import org.apache.poi.ss.usermodel.CellType;
 import org.apache.poi.ss.usermodel.DataFormat;
+import org.apache.poi.ss.usermodel.DateUtil;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
@@ -17,8 +18,6 @@ import java.io.IOException;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
-import java.time.ZoneOffset;
-import java.util.Date;
 import java.util.List;
 
 /** Builds bounded XLSX workbooks with typed cells and formula-injection-safe strings. */
@@ -61,7 +60,7 @@ public class XlsxReportWriter {
                 writeString(current, 4, row.department());
                 writeString(current, 5, row.designation());
                 writeString(current, 6, row.employmentStatus());
-                writeDate(current, 7, row.joiningDate(), dateStyle);
+                writeDate(current, 7, row.joiningDate(), dateStyle, workbook.isDate1904());
             }
             return toBytes(workbook);
         }
@@ -76,7 +75,7 @@ public class XlsxReportWriter {
             int rowIndex = 1;
             for (AttendanceDailyReportRow row : rows) {
                 Row current = sheet.createRow(rowIndex++);
-                writeDate(current, 0, row.workDate(), dateStyle);
+                writeDate(current, 0, row.workDate(), dateStyle, workbook.isDate1904());
                 writeString(current, 1, row.employeeCode());
                 writeString(current, 2, row.fullName());
                 writeString(current, 3, row.status());
@@ -160,12 +159,17 @@ public class XlsxReportWriter {
         }
     }
 
-    private static void writeDate(Row row, int column, LocalDate value, CellStyle style) {
+    /**
+     * Uses POI's LocalDate serial conversion so the exported calendar day is
+     * independent of the JVM default time zone.
+     */
+    private static void writeDate(
+            Row row, int column, LocalDate value, CellStyle style, boolean use1904Dates) {
+
         Cell cell = row.createCell(column, org.apache.poi.ss.usermodel.CellType.NUMERIC);
         cell.setCellStyle(style);
         if (value != null) {
-            cell.setCellValue(
-                    Date.from(value.atStartOfDay(ZoneOffset.UTC).toInstant()));
+            cell.setCellValue(DateUtil.getExcelDate(value, use1904Dates));
         }
     }
 

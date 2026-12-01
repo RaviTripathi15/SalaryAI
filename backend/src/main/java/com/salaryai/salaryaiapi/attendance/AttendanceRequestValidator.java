@@ -79,6 +79,13 @@ public final class AttendanceRequestValidator {
         if (value == null) {
             throw new InvalidAttendanceRequestException(field + " is required.");
         }
+        optionalInstant(value, field);
+    }
+
+    public static void optionalInstant(Instant value, String field) {
+        if (value == null) {
+            return;
+        }
         if (value.isBefore(MIN_DATE.atStartOfDay(java.time.ZoneOffset.UTC).toInstant())
                 || value.isAfter(MAX_DATE.plusDays(1).atStartOfDay(java.time.ZoneOffset.UTC).toInstant())) {
             throw new InvalidAttendanceRequestException(

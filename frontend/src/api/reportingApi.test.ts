@@ -228,4 +228,16 @@ describe('reportingApi', () => {
     } as unknown as Response)
     await expectApiError(api.exportReport('employees', {}), 200, 'Unable to export the report. Please try again.')
   })
+
+  it('surfaces the safe export-too-large message', async () => {
+    fetchMock.mockResolvedValueOnce(jsonResponse(
+      { error: 'Report result is too large. Narrow the filters and retry.' },
+      400,
+    ))
+    await expectApiError(
+      api.exportReport('employees', {}),
+      400,
+      'Report result is too large. Narrow the filters and retry.',
+    )
+  })
 })

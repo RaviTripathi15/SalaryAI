@@ -34,6 +34,7 @@ const SAFE_MESSAGES = new Set([
   'Report type is not supported.',
   'Employee status is invalid.',
   'Attendance status is invalid.',
+  'Report result is too large. Narrow the filters and retry.',
 ])
 
 export type ReportEmployeeStatus = 'ACTIVE' | 'INACTIVE'

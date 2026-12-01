@@ -74,6 +74,24 @@ describe('OrganizationProfilePage', () => {
     view.unmount()
   })
 
+  it('shows duplicate-email conflicts without reloading as a stale version', async () => {
+    apiMocks.updateOrganizationProfile.mockRejectedValueOnce(
+      new OrganizationProfileApiError(409, 'Organization profile conflicts with an existing record.'),
+    )
+    const view = renderPage(<OrganizationProfilePage />, '/organization/profile')
+    await settle()
+    expect(apiMocks.getOrganizationProfile).toHaveBeenCalledTimes(1)
+
+    setInput(view.container, 'org-profile-name', 'Acme Updated')
+    submitForm(view.container)
+    await settle()
+
+    expect(pageText(view.container)).toContain('Organization profile conflicts with an existing record.')
+    expect(pageText(view.container)).not.toContain('Reloaded the latest version')
+    expect(apiMocks.getOrganizationProfile).toHaveBeenCalledTimes(1)
+    view.unmount()
+  })
+
   it('redirects on 401 and shows safe CSRF/conflict errors with stale reload', async () => {
     apiMocks.updateOrganizationProfile.mockRejectedValueOnce(new OrganizationProfileApiError(null, 'Unable to initialize a secure request. Please try again.'))
     const view = renderPage(<OrganizationProfilePage />, '/organization/profile')

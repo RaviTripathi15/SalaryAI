@@ -5,6 +5,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.time.LocalDate;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -37,6 +38,25 @@ public interface EmployeeScheduleAssignmentRepository
             @Param("organizationId") Long organizationId,
             @Param("employeeId") Long employeeId,
             @Param("workDate") LocalDate workDate);
+
+    /** One tenant-scoped fetch for all payroll schedule lookups in a period. */
+    @Query("""
+            SELECT a FROM EmployeeScheduleAssignment a
+            JOIN FETCH a.schedule
+            WHERE a.organization.id = :organizationId
+              AND a.employee.id IN :employeeIds
+              AND a.effectiveFrom <= :to
+              AND (a.effectiveTo IS NULL OR a.effectiveTo >= :from)
+              AND a.schedule.active = true
+              AND a.schedule.effectiveFrom <= :to
+              AND (a.schedule.effectiveTo IS NULL OR a.schedule.effectiveTo >= :from)
+            ORDER BY a.employee.id ASC, a.effectiveFrom DESC, a.id DESC
+            """)
+    List<EmployeeScheduleAssignment> findEffectiveAssignmentsForEmployees(
+            @Param("organizationId") Long organizationId,
+            @Param("employeeIds") Collection<Long> employeeIds,
+            @Param("from") LocalDate from,
+            @Param("to") LocalDate to);
 
     @Query("""
             SELECT COUNT(a) FROM EmployeeScheduleAssignment a

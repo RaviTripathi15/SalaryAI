@@ -1,6 +1,7 @@
 package com.salaryai.salaryaiapi.payroll;
 
 import com.salaryai.salaryaiapi.attendance.AttendanceDomainSupport;
+import com.salaryai.salaryaiapi.attendance.AttendanceDomainSupport.ScheduleWindow;
 import com.salaryai.salaryaiapi.attendance.AttendanceSettings;
 import com.salaryai.salaryaiapi.attendance.AttendanceSettingsRepository;
 import com.salaryai.salaryaiapi.attendance.AttendanceStatus;
@@ -25,6 +26,7 @@ import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.HashMap;
@@ -33,6 +35,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -159,18 +162,27 @@ public class PayrollCalculationService {
             periodWarnings.add("ATTENDANCE_NOT_LOCKED_THROUGH_PERIOD_END");
         }
 
+        Map<Long, List<SalaryConfiguration>> configurationsByEmployee =
+                loadConfigurationsByEmployee(
+                        organizationId, employeeIds, from, to, forUpdate);
+        Map<Long, Map<Long, List<SalaryComponent>>> componentsByEmployee =
+                loadComponentsByEmployee(organizationId, configurationsByEmployee, forUpdate);
+        Map<Long, Map<LocalDate, ScheduleWindow>> scheduleWindowsByEmployee =
+                domainSupport.resolveWindows(organizationId, employeeIds, from, to, settings);
+
         List<EmployeeCalculation> calculations = new ArrayList<>();
         for (Long employeeId : employeeIds) {
             EmploymentWindow window = windows.get(employeeId);
             calculations.add(calculateEmployee(
-                    organizationId,
                     window.employee(),
                     window,
                     settings,
                     dailyByEmployee.getOrDefault(employeeId, Map.of()),
                     leavesByEmployee.getOrDefault(employeeId, List.of()),
                     holidays,
-                    forUpdate));
+                    configurationsByEmployee.getOrDefault(employeeId, List.of()),
+                    componentsByEmployee.getOrDefault(employeeId, Map.of()),
+                    scheduleWindowsByEmployee.getOrDefault(employeeId, Map.of())));
         }
 
         return new PeriodCalculation(
@@ -179,14 +191,15 @@ public class PayrollCalculationService {
     }
 
     private EmployeeCalculation calculateEmployee(
-            Long organizationId,
             Employee employee,
             EmploymentWindow window,
             AttendanceSettings settings,
             Map<LocalDate, DailyAttendance> dailyRecords,
             List<LeaveRequest> approvedLeaves,
             Set<LocalDate> holidays,
-            boolean forUpdate) {
+            List<SalaryConfiguration> periodConfigurations,
+            Map<Long, List<SalaryComponent>> componentsByConfiguration,
+            Map<LocalDate, ScheduleWindow> effectiveWindows) {
 
         Set<String> errors = new LinkedHashSet<>();
         Set<String> warnings = new LinkedHashSet<>();
@@ -206,10 +219,8 @@ public class PayrollCalculationService {
             }
         }
 
-        List<SalaryConfiguration> configurations = loadConfigurations(
-                organizationId, employee.getId(), window, forUpdate);
-        Map<Long, List<SalaryComponent>> componentsByConfiguration = loadComponents(
-                organizationId, configurations, forUpdate);
+        List<SalaryConfiguration> configurations =
+                filterConfigurationsForWindow(periodConfigurations, window);
         List<MutableSegment> mutableSegments = buildSegments(
                 window, configurations, componentsByConfiguration, errors, warnings);
 
@@ -221,7 +232,9 @@ public class PayrollCalculationService {
             boolean workingDay = daily != null
                     ? domainSupport.contextFor(daily, settings)
                             .window().workingDays().contains(date.getDayOfWeek())
-                    : domainSupport.resolveWindow(organizationId, employee.getId(), date, settings)
+                    : Objects.requireNonNull(
+                            effectiveWindows.get(date),
+                            "Missing effective schedule window for payroll date " + date)
                             .workingDays().contains(date.getDayOfWeek());
             List<LeaveRequest> dayLeaves = leavesByDate.getOrDefault(date, List.of());
             boolean holiday = holidays.contains(date);
@@ -393,35 +406,38 @@ public class PayrollCalculationService {
                 List.copyOf(new LinkedHashSet<>(errors)));
     }
 
-    private List<SalaryConfiguration> loadConfigurations(
+    private Map<Long, List<SalaryConfiguration>> loadConfigurationsByEmployee(
             Long organizationId,
-            Long employeeId,
-            EmploymentWindow window,
+            Collection<Long> employeeIds,
+            LocalDate from,
+            LocalDate to,
             boolean forUpdate) {
 
-        LocalDate from = window.fromInclusive();
-        LocalDate to = window.toExclusive().minusDays(1);
-        if (forUpdate) {
-            return configurationRepository.findActiveCoveringForUpdate(
-                    organizationId, employeeId, from, to);
+        if (employeeIds.isEmpty()) {
+            return Map.of();
         }
-        return configurationRepository
-                .findAllByOrganizationIdAndEmployeeIdOrderByEffectiveFromDesc(
-                        organizationId, employeeId)
-                .stream()
-                .filter(SalaryConfiguration::isActive)
-                .filter(config -> !config.getEffectiveFrom().isAfter(to))
-                .filter(config -> config.getEffectiveTo() == null
-                        || !config.getEffectiveTo().isBefore(from))
-                .sorted(Comparator.comparing(SalaryConfiguration::getEffectiveFrom)
-                        .thenComparing(SalaryConfiguration::getId))
-                .toList();
+        List<SalaryConfiguration> configurations = forUpdate
+                ? configurationRepository.findActiveCoveringForEmployeesForUpdate(
+                        organizationId, employeeIds, from, to)
+                : configurationRepository.findActiveCoveringForEmployees(
+                        organizationId, employeeIds, from, to);
+
+        Map<Long, List<SalaryConfiguration>> result = new LinkedHashMap<>();
+        for (SalaryConfiguration configuration : configurations) {
+            result.computeIfAbsent(
+                    configuration.getEmployee().getId(), ignored -> new ArrayList<>())
+                    .add(configuration);
+        }
+        return result;
     }
 
-    private Map<Long, List<SalaryComponent>> loadComponents(
-            Long organizationId, List<SalaryConfiguration> configurations, boolean forUpdate) {
+    private Map<Long, Map<Long, List<SalaryComponent>>> loadComponentsByEmployee(
+            Long organizationId,
+            Map<Long, List<SalaryConfiguration>> configurationsByEmployee,
+            boolean forUpdate) {
 
-        List<Long> configurationIds = configurations.stream()
+        List<Long> configurationIds = configurationsByEmployee.values().stream()
+                .flatMap(List::stream)
                 .map(SalaryConfiguration::getId)
                 .distinct()
                 .sorted()
@@ -429,18 +445,52 @@ public class PayrollCalculationService {
         if (configurationIds.isEmpty()) {
             return Map.of();
         }
+
         List<SalaryComponent> components = forUpdate
                 ? componentRepository.findByConfigurationIdsInOrderForUpdate(
                         organizationId, configurationIds)
                 : componentRepository.findByConfigurationIdsInOrder(
                         organizationId, configurationIds);
 
-        Map<Long, List<SalaryComponent>> result = new LinkedHashMap<>();
+        Map<Long, List<SalaryComponent>> byConfiguration = new LinkedHashMap<>();
         for (SalaryComponent component : components) {
-            result.computeIfAbsent(component.getConfiguration().getId(), ignored -> new ArrayList<>())
+            byConfiguration.computeIfAbsent(
+                    component.getConfiguration().getId(), ignored -> new ArrayList<>())
                     .add(component);
         }
+
+        Map<Long, Map<Long, List<SalaryComponent>>> result = new LinkedHashMap<>();
+        for (Map.Entry<Long, List<SalaryConfiguration>> entry
+                : configurationsByEmployee.entrySet()) {
+
+            Set<Long> employeeConfigurationIds = new HashSet<>();
+            for (SalaryConfiguration configuration : entry.getValue()) {
+                employeeConfigurationIds.add(configuration.getId());
+            }
+            Map<Long, List<SalaryComponent>> forEmployee = new LinkedHashMap<>();
+            for (Map.Entry<Long, List<SalaryComponent>> componentEntry
+                    : byConfiguration.entrySet()) {
+                if (employeeConfigurationIds.contains(componentEntry.getKey())) {
+                    forEmployee.put(componentEntry.getKey(), componentEntry.getValue());
+                }
+            }
+            result.put(entry.getKey(), forEmployee);
+        }
         return result;
+    }
+
+    private static List<SalaryConfiguration> filterConfigurationsForWindow(
+            List<SalaryConfiguration> periodConfigurations, EmploymentWindow window) {
+
+        LocalDate from = window.fromInclusive();
+        LocalDate to = window.toExclusive().minusDays(1);
+        return periodConfigurations.stream()
+                .filter(config -> !config.getEffectiveFrom().isAfter(to))
+                .filter(config -> config.getEffectiveTo() == null
+                        || !config.getEffectiveTo().isBefore(from))
+                .sorted(Comparator.comparing(SalaryConfiguration::getEffectiveFrom)
+                        .thenComparing(SalaryConfiguration::getId))
+                .toList();
     }
 
     private List<MutableSegment> buildSegments(

@@ -6,6 +6,8 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
 
+import java.util.Locale;
+
 @Service
 public class PlatformAdminAuthenticationService {
 
@@ -22,7 +24,7 @@ public PlatformAdminAuthenticationService(
             String email,
             String password) {
 
-        String normalizedEmail = email.trim().toLowerCase();
+        String normalizedEmail = email.trim().toLowerCase(Locale.ROOT);
 
         return authenticationManager.authenticate(
                 UsernamePasswordAuthenticationToken.unauthenticated(

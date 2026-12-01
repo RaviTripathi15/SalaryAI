@@ -1,6 +1,7 @@
 package com.salaryai.salaryaiapi.attendance;
 
 import com.salaryai.salaryaiapi.admin.PlatformAdmin;
+import com.salaryai.salaryaiapi.admin.PlatformAdminBootstrapState;
 import com.salaryai.salaryaiapi.employee.Employee;
 import com.salaryai.salaryaiapi.organization.Organization;
 import com.salaryai.salaryaiapi.payroll.PayrollPeriod;
@@ -43,6 +44,7 @@ import java.util.Set;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Verifies the Flyway chain and Hibernate entity mapping inside a dedicated
@@ -60,6 +62,8 @@ class AttendanceMigrationTest {
 
     private static final String SCHEMA =
             "attendance_mig_" + UUID.randomUUID().toString().replace("-", "");
+    private static final String LEGACY_SCHEMA = SCHEMA + "_legacy";
+    private static final String ORDER_SCHEMA = SCHEMA + "_order";
 
     @Autowired
     private DataSource dataSource;
@@ -70,6 +74,8 @@ class AttendanceMigrationTest {
             assertIsolatedTestDatabase(connection);
             try (Statement statement = connection.createStatement()) {
                 statement.execute("DROP SCHEMA IF EXISTS \"" + SCHEMA + "\" CASCADE");
+                statement.execute("DROP SCHEMA IF EXISTS \"" + LEGACY_SCHEMA + "\" CASCADE");
+                statement.execute("DROP SCHEMA IF EXISTS \"" + ORDER_SCHEMA + "\" CASCADE");
             }
         }
     }
@@ -93,14 +99,62 @@ class AttendanceMigrationTest {
                 .validateOnMigrate(true)
                 .load();
 
-        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(7);
+        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(8);
 
         try (Connection connection = dataSource.getConnection()) {
             assertIsolatedTestDatabase(connection);
             assertMigratedSchema(connection);
         }
 
-        validateHibernateMapping();
+        validateHibernateMapping(SCHEMA);
+    }
+
+    @Test
+    void hibernateValidationFailsBeforeMigrationsAndSucceedsAfterwards()
+            throws SQLException {
+
+        try (Connection connection = dataSource.getConnection()) {
+            assertIsolatedTestDatabase(connection);
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("CREATE SCHEMA IF NOT EXISTS \"" + ORDER_SCHEMA + "\"");
+            }
+        }
+
+        assertThatThrownBy(() -> validateHibernateMapping(ORDER_SCHEMA))
+                .isInstanceOf(RuntimeException.class);
+
+        Flyway flyway = Flyway.configure()
+                .dataSource(dataSource)
+                .locations("classpath:db/migration")
+                .schemas(ORDER_SCHEMA)
+                .baselineOnMigrate(false)
+                .validateOnMigrate(true)
+                .load();
+
+        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(8);
+        validateHibernateMapping(ORDER_SCHEMA);
+    }
+
+    @Test
+    void invalidLegacyBootstrapStateCausesFlywayToFailClosed() throws SQLException {
+        try (Connection connection = dataSource.getConnection()) {
+            assertIsolatedTestDatabase(connection);
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("CREATE SCHEMA IF NOT EXISTS \"" + LEGACY_SCHEMA + "\"");
+                statement.execute("CREATE TABLE \"" + LEGACY_SCHEMA
+                        + "\".platform_admin_bootstrap_state (singleton boolean)");
+            }
+        }
+
+        Flyway flyway = Flyway.configure()
+                .dataSource(dataSource)
+                .locations("classpath:db/migration")
+                .schemas(LEGACY_SCHEMA)
+                .baselineOnMigrate(false)
+                .validateOnMigrate(true)
+                .load();
+
+        assertThatThrownBy(flyway::migrate).isInstanceOf(RuntimeException.class);
     }
 
     /**
@@ -179,6 +233,8 @@ class AttendanceMigrationTest {
                 "payroll_records",
                 "payroll_snapshot_lines",
                 "payroll_record_segments",
+                "platform_admin_bootstrap_state",
+                "platform_admin_login_attempts",
                 "flyway_schema_history");
         assertThat(tables).noneMatch(table -> table.toLowerCase().contains("month"));
 
@@ -196,7 +252,10 @@ class AttendanceMigrationTest {
                 }
             }
         }
-        assertThat(versions).containsExactly("1", "2", "3", "4", "5", "6", "7");
+        assertThat(versions).containsExactly("1", "2", "3", "4", "5", "6", "7", "8");
+
+        assertV8BootstrapState(connection);
+        assertV8LimiterSchema(connection);
 
         Map<String, String> columnTypes = new HashMap<>();
         try (PreparedStatement statement = connection.prepareStatement(
@@ -300,6 +359,79 @@ class AttendanceMigrationTest {
                 "idx_payroll_snapshot_lines_org_record")).isTrue();
     }
 
+    private void assertV8BootstrapState(Connection connection) throws SQLException {
+        assertThat(hasConstraint(
+                connection, "platform_admin_bootstrap_state",
+                "platform_admin_bootstrap_state_singleton_chk")).isTrue();
+        assertThat(hasConstraint(
+                connection, "platform_admin_bootstrap_state",
+                "platform_admin_bootstrap_state_consumed_chk")).isTrue();
+        assertThat(hasTrigger(
+                connection, "platform_admin_bootstrap_state",
+                "platform_admin_bootstrap_state_immutable")).isTrue();
+        assertThat(hasTrigger(
+                connection, "platform_admins",
+                "platform_admins_mark_bootstrap_consumed")).isTrue();
+        assertThat(hasFunction(connection, "platform_admin_bootstrap_state_guard")).isTrue();
+        assertThat(hasFunction(connection, "platform_admin_bootstrap_mark_consumed")).isTrue();
+
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT consumed FROM \"" + SCHEMA + "\".platform_admin_bootstrap_state "
+                        + "WHERE singleton = true")) {
+            try (ResultSet rows = statement.executeQuery()) {
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getBoolean("consumed")).isFalse();
+            }
+        }
+    }
+
+    private void assertV8LimiterSchema(Connection connection) throws SQLException {
+        assertThat(hasConstraint(
+                connection, "platform_admin_login_attempts",
+                "platform_admin_login_attempts_hmac_len_chk")).isTrue();
+        assertThat(hasConstraint(
+                connection, "platform_admin_login_attempts",
+                "platform_admin_login_attempts_count_chk")).isTrue();
+        assertThat(hasIndex(
+                connection, "platform_admin_login_attempts",
+                "idx_platform_admin_login_attempts_window_start")).isTrue();
+        assertThat(hasFunction(connection, "platform_admin_login_cleanup")).isTrue();
+        assertThat(hasFunction(connection, "platform_admin_login_acquire")).isTrue();
+    }
+
+    private boolean hasFunction(Connection connection, String function)
+            throws SQLException {
+
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT 1 FROM pg_proc p "
+                        + "JOIN pg_namespace n ON n.oid = p.pronamespace "
+                        + "WHERE n.nspname = ? AND p.proname = ?")) {
+            statement.setString(1, SCHEMA);
+            statement.setString(2, function);
+            try (ResultSet rows = statement.executeQuery()) {
+                return rows.next();
+            }
+        }
+    }
+
+    private boolean hasTrigger(Connection connection, String table, String trigger)
+            throws SQLException {
+
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT 1 FROM pg_trigger t "
+                        + "JOIN pg_class c ON c.oid = t.tgrelid "
+                        + "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                        + "WHERE n.nspname = ? AND c.relname = ? AND t.tgname = ? "
+                        + "AND NOT t.tgisinternal")) {
+            statement.setString(1, SCHEMA);
+            statement.setString(2, table);
+            statement.setString(3, trigger);
+            try (ResultSet rows = statement.executeQuery()) {
+                return rows.next();
+            }
+        }
+    }
+
     private void assertNumericColumn(
             Connection connection, String table, String column, int precision, int scale)
             throws SQLException {
@@ -383,12 +515,12 @@ class AttendanceMigrationTest {
         }
     }
 
-    private void validateHibernateMapping() {
+    private void validateHibernateMapping(String schema) {
         Map<String, Object> settings = new HashMap<>();
         settings.put(AvailableSettings.DATASOURCE, dataSource);
         settings.put(AvailableSettings.PHYSICAL_NAMING_STRATEGY,
                 CamelCaseToUnderscoresNamingStrategy.class.getName());
-        settings.put(AvailableSettings.DEFAULT_SCHEMA, SCHEMA);
+        settings.put(AvailableSettings.DEFAULT_SCHEMA, schema);
         settings.put(AvailableSettings.HBM2DDL_AUTO, "validate");
         settings.put(AvailableSettings.JAKARTA_HBM2DDL_DATABASE_ACTION, "validate");
 
@@ -399,6 +531,7 @@ class AttendanceMigrationTest {
             MetadataSources sources = new MetadataSources(registry);
             sources.addAnnotatedClass(Organization.class);
             sources.addAnnotatedClass(PlatformAdmin.class);
+            sources.addAnnotatedClass(PlatformAdminBootstrapState.class);
             sources.addAnnotatedClass(Employee.class);
             sources.addAnnotatedClass(AttendanceSettings.class);
             sources.addAnnotatedClass(AttendanceSchedule.class);

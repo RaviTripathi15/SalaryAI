@@ -3,6 +3,8 @@ import { Link, useNavigate } from 'react-router-dom'
 import EmployeeWorkspaceLayout from '../components/EmployeeWorkspaceLayout'
 import { AttendanceField, AttendancePanel, AttendanceState } from '../components/AttendanceUi'
 import {
+  OrganizationProfileApiError,
+  STALE_PROFILE_VERSION_MESSAGE,
   getOrganizationProfile,
   getOrganizationSettings,
   updateOrganizationProfile,
@@ -100,8 +102,13 @@ export function OrganizationProfilePage() {
       setSuccess('Organization profile saved successfully.')
     } catch (error) {
       if (!mountedRef.current || isAbortError(error)) return
-      if (hasStatus(error, 409)) {
-        // stale version - reload
+      if (
+        hasStatus(error, 409) &&
+        error instanceof OrganizationProfileApiError &&
+        error.message === STALE_PROFILE_VERSION_MESSAGE
+      ) {
+        // Only a stale version should be silently reloaded; other 409 responses
+        // (for example duplicate email) must show their safe server message.
         await load()
         if (mountedRef.current) {
           setSaveError('Organization profile changed. Reloaded the latest version. Review and save again.')

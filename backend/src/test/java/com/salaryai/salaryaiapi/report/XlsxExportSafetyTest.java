@@ -5,6 +5,7 @@ import com.salaryai.salaryaiapi.report.dto.EmployeeReportRow;
 import com.salaryai.salaryaiapi.report.dto.PayrollRecordReportRow;
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.CellType;
+import org.apache.poi.ss.usermodel.DateUtil;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.junit.jupiter.api.Test;
@@ -14,6 +15,7 @@ import java.io.ByteArrayInputStream;
 import java.time.LocalDate;
 import java.util.Date;
 import java.util.List;
+import java.util.TimeZone;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -104,6 +106,27 @@ class XlsxExportSafetyTest {
             assertThat(row.getCell(5).getNumericCellValue()).isEqualTo(1000D);
             assertThat(row.getCell(1).getStringCellValue()).isEqualTo("'-formula");
             assertThat(row.getCell(2).getStringCellValue()).isEqualTo("'@manual");
+        }
+    }
+
+    @Test
+    void dateCellsKeepTheirCalendarDayInNonUtcTimeZones() throws Exception {
+        TimeZone original = TimeZone.getDefault();
+        LocalDate workDate = LocalDate.of(2026, 6, 15);
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("America/Los_Angeles"));
+            byte[] bytes = writer.writeAttendance(List.of(new AttendanceDailyReportRow(
+                    workDate, "ATT-TZ", "Safe Name", "PRESENT", 480, 0, 0, "STRICT")));
+
+            try (XSSFWorkbook workbook = new XSSFWorkbook(new ByteArrayInputStream(bytes))) {
+                Cell cell = workbook.getSheetAt(0).getRow(1).getCell(0);
+                assertThat(cell.getNumericCellValue())
+                        .isEqualTo(DateUtil.getExcelDate(workDate));
+                assertThat(DateUtil.toLocalDateTime(cell.getDateCellValue()).toLocalDate())
+                        .isEqualTo(workDate);
+            }
+        } finally {
+            TimeZone.setDefault(original);
         }
     }
 

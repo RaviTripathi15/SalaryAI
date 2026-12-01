@@ -9,6 +9,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.time.LocalDate;
+import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -40,6 +41,37 @@ public interface SalaryConfigurationRepository
     List<SalaryConfiguration> findActiveCoveringForUpdate(
             @Param("organizationId") Long organizationId,
             @Param("employeeId") Long employeeId,
+            @Param("from") LocalDate from,
+            @Param("to") LocalDate to);
+
+    @Query("""
+            SELECT s FROM SalaryConfiguration s
+            WHERE s.organization.id = :organizationId
+              AND s.employee.id IN :employeeIds
+              AND s.active = true
+              AND s.effectiveFrom <= :to
+              AND (s.effectiveTo IS NULL OR s.effectiveTo >= :from)
+            ORDER BY s.employee.id ASC, s.effectiveFrom ASC, s.id ASC
+            """)
+    List<SalaryConfiguration> findActiveCoveringForEmployees(
+            @Param("organizationId") Long organizationId,
+            @Param("employeeIds") Collection<Long> employeeIds,
+            @Param("from") LocalDate from,
+            @Param("to") LocalDate to);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+            SELECT s FROM SalaryConfiguration s
+            WHERE s.organization.id = :organizationId
+              AND s.employee.id IN :employeeIds
+              AND s.active = true
+              AND s.effectiveFrom <= :to
+              AND (s.effectiveTo IS NULL OR s.effectiveTo >= :from)
+            ORDER BY s.employee.id ASC, s.effectiveFrom ASC, s.id ASC
+            """)
+    List<SalaryConfiguration> findActiveCoveringForEmployeesForUpdate(
+            @Param("organizationId") Long organizationId,
+            @Param("employeeIds") Collection<Long> employeeIds,
             @Param("from") LocalDate from,
             @Param("to") LocalDate to);
 

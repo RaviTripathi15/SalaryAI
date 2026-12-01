@@ -77,6 +77,12 @@ public class SecurityConfig {
                     "/api/v1/csrf"
                 ).permitAll()
 
+                // HTTP-based administrator creation is permanently disabled.
+                // The initial administrator is created only by deployment-time
+                // bootstrap configuration before the first application start.
+                .requestMatchers("/api/v1/platform-admin/setup")
+                .denyAll()
+
                 .requestMatchers("/api/v1/platform-admin/**")
                 .hasRole("PLATFORM_ADMIN")
 
@@ -113,12 +119,38 @@ public class SecurityConfig {
     }
 
     @Bean
-    public CsrfTokenRepository csrfTokenRepository() {
-        return CookieCsrfTokenRepository.withHttpOnlyFalse();
+    public CsrfTokenRepository csrfTokenRepository(
+            @org.springframework.beans.factory.annotation.Value(
+                    "${salaryai.security.csrf.cookie-secure:false}") boolean secure,
+            @org.springframework.beans.factory.annotation.Value(
+                    "${salaryai.security.csrf.cookie-http-only:true}") boolean httpOnly,
+            @org.springframework.beans.factory.annotation.Value(
+                    "${salaryai.security.csrf.same-site:Lax}") String sameSite) {
+
+        CookieCsrfTokenRepository repository =
+                CookieCsrfTokenRepository.withHttpOnlyFalse();
+
+        repository.setCookieCustomizer(cookie -> cookie
+                .secure(secure)
+                .httpOnly(httpOnly)
+                .sameSite(sameSite)
+                .path("/"));
+
+        return repository;
     }
 
     @Bean
     public SessionAuthenticationStrategy organizationSessionAuthenticationStrategy() {
+        ChangeSessionIdAuthenticationStrategy strategy =
+                new ChangeSessionIdAuthenticationStrategy();
+
+        strategy.setAlwaysCreateSession(true);
+
+        return strategy;
+    }
+
+    @Bean
+    public SessionAuthenticationStrategy platformAdminSessionAuthenticationStrategy() {
         ChangeSessionIdAuthenticationStrategy strategy =
                 new ChangeSessionIdAuthenticationStrategy();
 

@@ -8,7 +8,9 @@ const SESSION_FAILURE_MESSAGE =
 const FORBIDDEN_MESSAGE =
   'This account is not authorized for the organization workspace.'
 const NOT_FOUND_MESSAGE = 'Organization profile not found.'
-const STALE_MESSAGE = 'Organization profile changed. Reload it and try again.'
+export const STALE_PROFILE_VERSION_MESSAGE =
+  'Organization profile changed. Reload it and try again.'
+const STALE_MESSAGE = STALE_PROFILE_VERSION_MESSAGE
 const NETWORK_FAILURE_MESSAGE =
   'Unable to complete the request. Please try again.'
 const CSRF_FAILURE_MESSAGE =

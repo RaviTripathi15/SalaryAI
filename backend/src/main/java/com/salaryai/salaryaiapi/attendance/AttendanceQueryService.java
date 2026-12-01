@@ -102,6 +102,7 @@ public class AttendanceQueryService {
     }
 
     public DailyAttendanceResponse dailyDetail(Long organizationId, Long employeeId, LocalDate date) {
+        AttendanceRequestValidator.boundedDate(date, "Work date");
         if (date == null) {
             throw new com.salaryai.salaryaiapi.attendance.exception.InvalidAttendanceRequestException(
                     "Work date is required.");
@@ -115,6 +116,7 @@ public class AttendanceQueryService {
     public PageResponse<DailyAttendanceResponse> dailyOverview(
             Long organizationId, LocalDate date, int page, int size) {
 
+        AttendanceRequestValidator.boundedDate(date, "Work date");
         if (date == null) {
             throw new com.salaryai.salaryaiapi.attendance.exception.InvalidAttendanceRequestException(
                     "Work date is required.");
@@ -128,6 +130,7 @@ public class AttendanceQueryService {
     }
 
     public List<StatusCountResponse> statusCounts(Long organizationId, LocalDate date) {
+        AttendanceRequestValidator.boundedDate(date, "Work date");
         if (date == null) {
             throw new com.salaryai.salaryaiapi.attendance.exception.InvalidAttendanceRequestException(
                     "Work date is required.");
@@ -347,6 +350,8 @@ public class AttendanceQueryService {
             int size) {
 
         AttendanceRequestValidator.page(page, size);
+        AttendanceRequestValidator.optionalInstant(fromTime, "Start time");
+        AttendanceRequestValidator.optionalInstant(toTime, "End time");
         if (fromTime != null && toTime != null && toTime.isBefore(fromTime)) {
             throw new com.salaryai.salaryaiapi.attendance.exception.InvalidAttendanceRequestException(
                     "End time must not be before start time.");

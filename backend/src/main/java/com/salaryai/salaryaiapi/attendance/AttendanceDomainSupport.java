@@ -22,9 +22,13 @@ import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.EnumSet;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /** Shared tenant lookups, timezone handling and attendance arithmetic. */
@@ -269,18 +273,74 @@ public class AttendanceDomainSupport {
         List<EmployeeScheduleAssignment> assignments =
                 assignmentRepository.findEffectiveAssignments(organizationId, employeeId, workDate);
 
-        if (!assignments.isEmpty()) {
-            AttendanceSchedule schedule = assignments.get(0).getSchedule();
-            return new ScheduleWindow(
-                    schedule.getName(),
-                    schedule.getStartTime(),
-                    schedule.getEndTime(),
-                    schedule.getBreakMinutes(),
-                    parseWorkingDays(schedule.getWorkingDays()),
-                    schedule.isOvernight(),
-                    true);
+        return assignments.isEmpty()
+                ? defaultWindow(settings) : toWindow(assignments.get(0));
+    }
+
+    /**
+     * Batch equivalent of {@link #resolveWindow} for payroll periods. One query
+     * loads every effective assignment and schedule, then each employee/date is
+     * resolved from that snapshot without further database round trips.
+     */
+    public Map<Long, Map<LocalDate, ScheduleWindow>> resolveWindows(
+            Long organizationId,
+            Collection<Long> employeeIds,
+            LocalDate from,
+            LocalDate to,
+            AttendanceSettings settings) {
+
+        if (employeeIds.isEmpty()) {
+            return Map.of();
         }
 
+        Map<Long, List<EmployeeScheduleAssignment>> assignmentsByEmployee = new HashMap<>();
+        for (EmployeeScheduleAssignment assignment
+                : assignmentRepository.findEffectiveAssignmentsForEmployees(
+                        organizationId, employeeIds, from, to)) {
+            assignmentsByEmployee.computeIfAbsent(
+                    assignment.getEmployee().getId(), ignored -> new ArrayList<>()).add(assignment);
+        }
+
+        ScheduleWindow defaultWindow = defaultWindow(settings);
+        Map<Long, Map<LocalDate, ScheduleWindow>> result = new LinkedHashMap<>();
+        for (Long employeeId : employeeIds) {
+            List<EmployeeScheduleAssignment> assignments =
+                    assignmentsByEmployee.getOrDefault(employeeId, List.of());
+            Map<LocalDate, ScheduleWindow> byDate = new LinkedHashMap<>();
+            for (LocalDate date = from; !date.isAfter(to); date = date.plusDays(1)) {
+                EmployeeScheduleAssignment effective = null;
+                for (EmployeeScheduleAssignment assignment : assignments) {
+                    if (covers(assignment.getEffectiveFrom(), assignment.getEffectiveTo(), date)
+                            && covers(assignment.getSchedule().getEffectiveFrom(),
+                                    assignment.getSchedule().getEffectiveTo(), date)) {
+                        effective = assignment;
+                        break;
+                    }
+                }
+                byDate.put(date, effective == null ? defaultWindow : toWindow(effective));
+            }
+            result.put(employeeId, byDate);
+        }
+        return result;
+    }
+
+    private static boolean covers(LocalDate from, LocalDate to, LocalDate date) {
+        return !date.isBefore(from) && (to == null || !date.isAfter(to));
+    }
+
+    private ScheduleWindow toWindow(EmployeeScheduleAssignment assignment) {
+        AttendanceSchedule schedule = assignment.getSchedule();
+        return new ScheduleWindow(
+                schedule.getName(),
+                schedule.getStartTime(),
+                schedule.getEndTime(),
+                schedule.getBreakMinutes(),
+                parseWorkingDays(schedule.getWorkingDays()),
+                schedule.isOvernight(),
+                true);
+    }
+
+    private ScheduleWindow defaultWindow(AttendanceSettings settings) {
         return new ScheduleWindow(
                 "Organization default",
                 settings.getDefaultStartTime(),
