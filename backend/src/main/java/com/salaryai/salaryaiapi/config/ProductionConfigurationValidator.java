@@ -3,6 +3,7 @@ package com.salaryai.salaryaiapi.config;
 import org.springframework.beans.factory.InitializingBean;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.env.Environment;
+import org.springframework.security.web.util.matcher.IpAddressMatcher;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -20,9 +21,6 @@ import java.util.Set;
 @Profile("prod")
 public class ProductionConfigurationValidator implements InitializingBean {
 
-    private static final List<String> REQUIRED_ENVIRONMENT_VARIABLES =
-            List.of("DB_URL", "DB_USERNAME", "DB_PASSWORD");
-
     private static final List<String> VERBOSE_SQL_LOGGERS = List.of(
             "logging.level.org.hibernate.SQL",
             "logging.level.org.hibernate.orm.jdbc.bind",
@@ -30,6 +28,7 @@ public class ProductionConfigurationValidator implements InitializingBean {
 
     private static final Set<String> ALLOWED_SAME_SITE = Set.of("Lax", "Strict");
     private static final int MIN_HMAC_KEY_LENGTH = 32;
+    private static final int MAX_TRUSTED_PROXY_HOPS = 5;
 
     private final Environment environment;
 
@@ -46,6 +45,7 @@ public class ProductionConfigurationValidator implements InitializingBean {
         requireBoolean("spring.flyway.validate-on-migrate", true, errors);
 
         requireValue("spring.jpa.hibernate.ddl-auto", "validate", errors);
+        requireValue("server.forward-headers-strategy", "none", errors);
         requireDisabledIfPresent(
                 "spring.jpa.properties.hibernate.hbm2ddl.auto", errors);
         requireDisabledIfPresent(
@@ -56,18 +56,14 @@ public class ProductionConfigurationValidator implements InitializingBean {
             requireNotVerbose(logger, errors);
         }
 
-        for (String variable : REQUIRED_ENVIRONMENT_VARIABLES) {
-            if (!hasText(environment.getProperty(variable))) {
-                errors.add("required environment variable is missing: " + variable);
-            }
-        }
-        requireEffectiveBinding("spring.datasource.url", "DB_URL", errors);
-        requireEffectiveBinding("spring.datasource.username", "DB_USERNAME", errors);
-        requireEffectiveBinding("spring.datasource.password", "DB_PASSWORD", errors);
+        DatabaseDeploymentContract.validate(environment, false, errors);
 
         requireBoolean("salaryai.security.csrf.cookie-secure", true, errors);
         requireBoolean("salaryai.security.csrf.cookie-http-only", true, errors);
         requireSameSite(errors);
+        requireBoolean("server.servlet.session.cookie.secure", true, errors);
+        requireBoolean("server.servlet.session.cookie.http-only", true, errors);
+        requireValue("server.servlet.session.cookie.same-site", "Lax", errors);
 
         requireHmacKeyStrength(errors);
         requireValue(
@@ -75,6 +71,8 @@ public class ProductionConfigurationValidator implements InitializingBean {
         requirePositiveInteger(
                 "salaryai.security.login-limiter.max-active-sources", errors);
         requireKeyIds(errors);
+        requireDatabasePool(errors);
+        requireTrustedProxyContract(errors);
         requireBootstrapConfiguration(errors);
 
         if (!errors.isEmpty()) {
@@ -187,6 +185,177 @@ public class ProductionConfigurationValidator implements InitializingBean {
                 || previous.equalsIgnoreCase(current))) {
             errors.add(
                     "salaryai.security.login-limiter.previous-key-id must be distinct when rotation is configured");
+        }
+    }
+
+    private void requireDatabasePool(List<String> errors) {
+        int maximumPoolSize = requireIntegerAtLeast(
+                "spring.datasource.hikari.maximum-pool-size", 1, errors);
+        int minimumIdle = requireIntegerAtLeast(
+                "spring.datasource.hikari.minimum-idle", 0, errors);
+        requireIntegerAtLeast(
+                "spring.datasource.hikari.connection-timeout", 250, errors);
+        requireIntegerAtLeast(
+                "spring.datasource.hikari.validation-timeout", 250, errors);
+        int idleTimeout = requireIntegerAtLeast(
+                "spring.datasource.hikari.idle-timeout", 10000, errors);
+        int maxLifetime = requireIntegerAtLeast(
+                "spring.datasource.hikari.max-lifetime", 30000, errors);
+        int keepaliveTime = requireIntegerAtLeast(
+                "spring.datasource.hikari.keepalive-time", 30000, errors);
+
+        if (maximumPoolSize > 0
+                && minimumIdle >= 0
+                && minimumIdle > maximumPoolSize) {
+            errors.add("spring.datasource.hikari.minimum-idle must not exceed "
+                    + "spring.datasource.hikari.maximum-pool-size");
+        }
+        if (idleTimeout > 0 && maxLifetime > 0 && maxLifetime <= idleTimeout) {
+            errors.add("spring.datasource.hikari.max-lifetime must be greater than "
+                    + "spring.datasource.hikari.idle-timeout");
+        }
+        if (keepaliveTime > 0 && maxLifetime > 0 && keepaliveTime >= maxLifetime) {
+            errors.add("spring.datasource.hikari.keepalive-time must be less than "
+                    + "spring.datasource.hikari.max-lifetime");
+        }
+    }
+
+    private void requireSecureDatabaseTransport(List<String> errors) {
+        String sslMode = trimToNull(environment.getProperty(
+                "spring.datasource.hikari.data-source-properties.sslmode"));
+        String normalizedSslMode =
+                sslMode == null ? "" : sslMode.toLowerCase(Locale.ROOT);
+
+        if (!SECURE_DATABASE_SSL_MODES.contains(normalizedSslMode)) {
+            errors.add("spring.datasource.hikari.data-source-properties.sslmode "
+                    + "must be verify-full or verify-ca");
+        }
+
+        for (String property : List.of(
+                "spring.datasource.hikari.jdbc-url",
+                "spring.datasource.hikari.data-source",
+                "spring.datasource.hikari.data-source-class-name",
+                "spring.datasource.hikari.driver-class-name")) {
+            if (hasText(environment.getProperty(property))) {
+                errors.add(property + " must not be set; use DB_URL");
+            }
+        }
+
+        // data-source-properties is a raw map, so alternate TLS keys could
+        // bypass the validated sslmode value. Only sslmode may be present.
+        for (String key : List.of(
+                "ssl", "sslfactory", "sslhostnameverifier", "sslnegotiation",
+                "sslrootcert", "sslcert", "sslkey", "sslpassword")) {
+            String property =
+                    "spring.datasource.hikari.data-source-properties." + key;
+            if (hasText(environment.getProperty(property))) {
+                errors.add(property + " must not be set; configure TLS only "
+                        + "through DB_SSLMODE");
+            }
+        }
+
+        String url = trimToNull(environment.getProperty("spring.datasource.url"));
+        if (url == null) {
+            return;
+        }
+
+        // TLS is configured exclusively through DB_SSLMODE and the JVM trust
+        // store. Any ssl* query parameter is rejected outright: pgjdbc applies
+        // the last duplicate value, and parameters such as sslfactory or
+        // sslhostnameverifier could otherwise bypass server authentication.
+        if (hasQueryParameterPrefix(url, "ssl")) {
+            errors.add("spring.datasource.url must not set ssl parameters; "
+                    + "configure TLS only through DB_SSLMODE");
+        }
+    }
+
+    private void requireTrustedProxyContract(List<String> errors) {
+        String cidrs = trimToNull(
+                environment.getProperty("salaryai.security.trusted-proxy-cidrs"));
+        if (cidrs == null) {
+            errors.add("salaryai.security.trusted-proxy-cidrs is required");
+        } else {
+            for (String value : cidrs.split(",")) {
+                String cidr = value.trim();
+                if (cidr.isEmpty()) {
+                    errors.add("salaryai.security.trusted-proxy-cidrs must not "
+                            + "contain empty entries");
+                    break;
+                }
+                if (hasZeroPrefix(cidr)) {
+                    errors.add("salaryai.security.trusted-proxy-cidrs must not "
+                            + "trust every address");
+                    break;
+                }
+                try {
+                    new IpAddressMatcher(cidr);
+                } catch (RuntimeException exception) {
+                    errors.add("salaryai.security.trusted-proxy-cidrs contains an "
+                            + "invalid CIDR");
+                    break;
+                }
+            }
+        }
+
+        int hops = requireIntegerAtLeast(
+                "salaryai.security.trusted-proxy-hops", 1, errors);
+        if (hops > MAX_TRUSTED_PROXY_HOPS) {
+            errors.add("salaryai.security.trusted-proxy-hops must be at most "
+                    + MAX_TRUSTED_PROXY_HOPS);
+        }
+    }
+
+    private int requireIntegerAtLeast(
+            String property, int minimum, List<String> errors) {
+        String value = trimToNull(environment.getProperty(property));
+        try {
+            int parsed = Integer.parseInt(value);
+            if (parsed < minimum) {
+                errors.add(property + " must be at least " + minimum);
+                return -1;
+            }
+            return parsed;
+        } catch (NumberFormatException exception) {
+            errors.add(property + " must be an integer");
+            return -1;
+        }
+    }
+
+    private static boolean hasZeroPrefix(String cidr) {
+        int slash = cidr.lastIndexOf('/');
+        if (slash < 1 || slash == cidr.length() - 1) {
+            return false;
+        }
+        try {
+            return Integer.parseInt(cidr.substring(slash + 1).trim()) == 0;
+        } catch (NumberFormatException exception) {
+            return false;
+        }
+    }
+
+    private static boolean hasQueryParameterPrefix(String url, String prefix) {
+        int queryStart = url.indexOf('?');
+        if (queryStart < 0 || queryStart == url.length() - 1) {
+            return false;
+        }
+
+        String normalizedPrefix = prefix.toLowerCase(Locale.ROOT);
+        for (String pair : url.substring(queryStart + 1).split("&")) {
+            int separator = pair.indexOf('=');
+            String rawKey = separator < 0 ? pair : pair.substring(0, separator);
+            if (decode(rawKey).trim().toLowerCase(Locale.ROOT)
+                    .startsWith(normalizedPrefix)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String decode(String value) {
+        try {
+            return URLDecoder.decode(value, StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException exception) {
+            return value;
         }
     }
 

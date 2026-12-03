@@ -1,0 +1,82 @@
+# Local-only validation stack. Do not use this file to deploy production.
+# It intentionally uses HTTP, a local database password, and DB_SSLMODE=disable.
+# Run with: docker compose --env-file deploy/.env -f deploy/compose.local.yaml up --build
+name: salaryai-local
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-salaryai}
+      POSTGRES_USER: ${POSTGRES_USER:-salaryai}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
+    volumes:
+      - salaryai-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+
+  migrate:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    command:
+      - "--spring.profiles.active=migration"
+      - "--spring.main.web-application-type=none"
+    environment:
+      DB_URL: jdbc:postgresql://db:5432/${POSTGRES_DB:-salaryai}
+      DB_USERNAME: ${POSTGRES_USER:-salaryai}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
+      DB_SSLMODE: disable
+      # Local-only value; the migration job still constructs the full context.
+      PLATFORM_ADMIN_LIMITER_HMAC_KEY: ${PLATFORM_ADMIN_LIMITER_HMAC_KEY:?set PLATFORM_ADMIN_LIMITER_HMAC_KEY in deploy/.env}
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+    security_opt:
+      - no-new-privileges:true
+
+  backend:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    environment:
+      DB_URL: jdbc:postgresql://db:5432/${POSTGRES_DB:-salaryai}
+      DB_USERNAME: ${POSTGRES_USER:-salaryai}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
+      PLATFORM_ADMIN_LIMITER_HMAC_KEY: ${PLATFORM_ADMIN_LIMITER_HMAC_KEY:?set PLATFORM_ADMIN_LIMITER_HMAC_KEY in deploy/.env}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${BACKEND_PORT:-8080}:8080"
+    restart: unless-stopped
+    stop_grace_period: 30s
+    security_opt:
+      - no-new-privileges:true
+
+  frontend:
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-}
+    environment:
+      BACKEND_ORIGIN: http://backend:8080
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-3000}:8080"
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  salaryai-postgres-data:

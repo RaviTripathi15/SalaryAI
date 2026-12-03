@@ -1,0 +1,26 @@
+.git
+.github
+.mvn
+target
+*.log
+startup-error.log
+startup-error.txt
+startup.log
+backend-error.txt
+test-output.txt
+
+# Ignore local configuration and secrets at any depth. Docker's .dockerignore
+# does not apply a bare pattern recursively, so the **/ prefix is required.
+**/application-local.properties
+**/application-local.yml
+**/application-local.yaml
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.jks
+
+# Test sources are not needed in the image; CI runs them separately.
+src/test

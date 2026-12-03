@@ -45,6 +45,8 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
+  vi.resetModules()
 })
 
 describe('getCurrentOrganization', () => {
@@ -106,6 +108,35 @@ describe('getCurrentOrganization', () => {
       getCurrentOrganization(),
       null,
       'Unable to verify your organization session. Please try again.',
+    )
+  })
+})
+
+describe('configured public API base', () => {
+  it('prefixes requests while preserving cookie credentials', async () => {
+    vi.stubEnv('VITE_API_BASE_URL', '/gateway/')
+    vi.resetModules()
+
+    const { getCurrentOrganization: configuredGetCurrentOrganization } =
+      await import('./organizationApi')
+    const organization = {
+      id: 7,
+      name: 'Acme',
+      email: 'acme@example.com',
+      role: 'ORGANIZATION_ADMIN',
+    }
+
+    fetchMock.mockResolvedValueOnce(jsonResponse(organization))
+
+    await expect(configuredGetCurrentOrganization()).resolves.toEqual(
+      organization,
+    )
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/gateway/api/v1/organizations/me',
+      {
+        method: 'GET',
+        credentials: 'include',
+      },
     )
   })
 })

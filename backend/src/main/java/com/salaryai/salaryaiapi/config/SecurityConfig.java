@@ -77,6 +77,14 @@ public class SecurityConfig {
                     "/api/v1/csrf"
                 ).permitAll()
 
+                // Container platforms probe these unauthenticated endpoints.
+                // Only health is exposed; actuator details remain suppressed.
+                .requestMatchers(
+                    HttpMethod.GET,
+                    "/actuator/health",
+                    "/actuator/health/**"
+                ).permitAll()
+
                 // HTTP-based administrator creation is permanently disabled.
                 // The initial administrator is created only by deployment-time
                 // bootstrap configuration before the first application start.

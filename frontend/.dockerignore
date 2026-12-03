@@ -1,0 +1,17 @@
+.git
+.github
+node_modules
+dist
+dist-ssr
+coverage
+*.log
+
+# Ignore environment files and key material at any depth. Docker's
+# .dockerignore does not apply a bare pattern recursively.
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.jks

@@ -1,6 +1,8 @@
 
-const API_BASE_URL = '/api/v1/platform-admin'
-const CSRF_URL = '/api/v1/csrf'
+import { apiUrl } from './apiBase'
+
+const API_BASE_URL = apiUrl('/api/v1/platform-admin')
+const CSRF_URL = apiUrl('/api/v1/csrf')
 
 // Information returned after a successful administrator login.
 export interface AdminLoginResponse {

@@ -1,7 +1,8 @@
 import { getCsrfToken } from './organizationApi'
 import { isAbortError } from '../utils/attendanceUi'
+import { apiUrl } from './apiBase'
 
-const API_BASE_URL = '/api/v1/organizations'
+const API_BASE_URL = apiUrl('/api/v1/organizations')
 
 const SESSION_FAILURE_MESSAGE =
   'Your organization session is not active. Please sign in again.'

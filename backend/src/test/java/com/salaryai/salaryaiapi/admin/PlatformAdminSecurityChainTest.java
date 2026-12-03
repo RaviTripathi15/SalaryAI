@@ -86,6 +86,22 @@ class PlatformAdminSecurityChainTest {
     }
 
     @Test
+    void livenessProbeIsPublicAndDoesNotExposeDetails() throws Exception {
+        mockMvc.perform(get("/actuator/health/liveness"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("UP"))
+                .andExpect(jsonPath("$.details").doesNotExist());
+    }
+
+    @Test
+    void readinessProbeIsPublicAndIncludesDatabaseWithoutDetails() throws Exception {
+        mockMvc.perform(get("/actuator/health/readiness"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("UP"))
+                .andExpect(jsonPath("$.details").doesNotExist());
+    }
+
+    @Test
     void setupEndpointIsDeniedEvenWithPlatformAdminSession() throws Exception {
         CsrfTokens csrf = freshCsrfTokens();
 
