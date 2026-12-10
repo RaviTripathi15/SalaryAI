@@ -99,7 +99,7 @@ class AttendanceMigrationTest {
                 .validateOnMigrate(true)
                 .load();
 
-        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(8);
+        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(9);
 
         try (Connection connection = dataSource.getConnection()) {
             assertIsolatedTestDatabase(connection);
@@ -131,7 +131,7 @@ class AttendanceMigrationTest {
                 .validateOnMigrate(true)
                 .load();
 
-        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(8);
+        assertThat(flyway.migrate().migrationsExecuted).isEqualTo(9);
         validateHibernateMapping(ORDER_SCHEMA);
     }
 

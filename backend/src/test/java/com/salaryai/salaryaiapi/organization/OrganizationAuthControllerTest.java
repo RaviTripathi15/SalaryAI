@@ -1,5 +1,6 @@
 package com.salaryai.salaryaiapi.organization;
 
+import com.salaryai.salaryaiapi.admin.TrustedClientAddressResolver;
 import com.salaryai.salaryaiapi.organization.dto.OrganizationLoginResponse;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
@@ -63,6 +64,12 @@ class OrganizationAuthControllerTest {
     private OrganizationAuthenticationService authenticationService;
 
     @Mock
+    private OrganizationLoginAttemptGuard loginAttemptGuard;
+
+    @Mock
+    private TrustedClientAddressResolver clientAddressResolver;
+
+    @Mock
     private SecurityContextRepository securityContextRepository;
 
     @Mock
@@ -92,8 +99,17 @@ class OrganizationAuthControllerTest {
         authenticated =
                 OrganizationLoginAuthenticationToken.authenticated(principal);
 
+        org.mockito.Mockito.lenient()
+                .when(clientAddressResolver.resolve(any()))
+                .thenReturn("203.0.113.10");
+        org.mockito.Mockito.lenient()
+                .when(loginAttemptGuard.acquireSlot(any()))
+                .thenReturn(true);
+
         controller = new OrganizationAuthController(
                 authenticationService,
+                loginAttemptGuard,
+                clientAddressResolver,
                 sessionAuthenticationStrategy,
                 securityContextRepository,
                 csrfTokenRepository
@@ -197,6 +213,8 @@ class OrganizationAuthControllerTest {
                 .isNull();
         assertThat(events).isEmpty();
 
+        // A failed credential check still consumes the reserved limiter slot.
+        verify(loginAttemptGuard).acquireSlot("203.0.113.10");
         verifyNoInteractions(
                 securityContextRepository,
                 csrfTokenRepository
@@ -223,10 +241,78 @@ class OrganizationAuthControllerTest {
 
         assertThat(events).isEmpty();
 
+        verify(loginAttemptGuard).acquireSlot("203.0.113.10");
+
         verifyNoInteractions(
                 securityContextRepository,
                 csrfTokenRepository
         );
+    }
+
+    @Test
+    void throttledLoginReturnsTooManyRequestsWithoutAuthenticating()
+            throws Exception {
+
+        when(loginAttemptGuard.acquireSlot("203.0.113.10")).thenReturn(false);
+
+        mockMvc.perform(
+                post("/api/v1/organizations/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(loginJson("secret"))
+        )
+                .andExpect(status().is(429))
+                .andExpect(jsonPath("$.error").value(
+                        "Too many sign-in attempts. Try again later."));
+
+        verify(loginAttemptGuard).acquireSlot("203.0.113.10");
+        verifyNoInteractions(authenticationService);
+        assertThat(events).isEmpty();
+    }
+
+    @Test
+    void limiterFailureFailsClosedWithoutAuthenticatingOrLeakingDetails()
+            throws Exception {
+
+        when(loginAttemptGuard.acquireSlot("203.0.113.10"))
+                .thenThrow(new OrganizationLoginAttemptGuard
+                        .LoginLimiterUnavailableException(
+                        new IllegalStateException("database detail")));
+
+        mockMvc.perform(
+                post("/api/v1/organizations/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(loginJson("secret"))
+        )
+                .andExpect(status().is(503))
+                .andExpect(jsonPath("$.error").value(
+                        "Sign-in is temporarily unavailable. "
+                                + "Please try again later."))
+                .andExpect(jsonPath("$.error")
+                        .value(org.hamcrest.Matchers.not(
+                                org.hamcrest.Matchers.containsString(
+                                        "database detail"))));
+
+        verifyNoInteractions(authenticationService);
+        assertThat(events).isEmpty();
+    }
+
+    @Test
+    void loginResolvesTrustedSourceAndConsumesOneAttemptSlotBeforeAuth()
+            throws Exception {
+
+        when(clientAddressResolver.resolve(any()))
+                .thenReturn("198.51.100.7");
+        stubSuccessfulAuthentication();
+
+        mockMvc.perform(
+                post("/api/v1/organizations/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(loginJson("secret"))
+        ).andExpect(status().isOk());
+
+        verify(loginAttemptGuard).acquireSlot("198.51.100.7");
+        verify(authenticationService).authenticate(
+                "Acme", "acme@example.com", "secret");
     }
 
     @Test

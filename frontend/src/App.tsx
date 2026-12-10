@@ -32,10 +32,8 @@ import {
   OrganizationProfilePage,
   OrganizationSettingsPage,
 } from './pages/OrganizationAdminPages'
+import heroPhoto from './assets/hero.png'
 import './App.css'
-
-const workforcePhoto =
-  'https://images.unsplash.com/photo-1556761175-b413da4baf72?auto=format&fit=crop&w=1400&q=85'
 
 function LoginPage() {
   const [showPassword, setShowPassword] = useState(false)
@@ -162,8 +160,8 @@ function LoginPage() {
 
         <div className="workforce-visual">
           <img
-            src={workforcePhoto}
-            alt="Colleagues collaborating around a laptop in a modern office"
+            src={heroPhoto}
+            alt="Abstract illustration of a workforce dashboard"
           />
           <div className="photo-shade" aria-hidden="true" />
 
@@ -250,12 +248,7 @@ function LoginPage() {
               required
             />
 
-            <div className="password-label-row">
-              <label htmlFor="password">Password</label>
-              <a href="#forgot-password">
-                Forgot password?
-              </a>
-            </div>
+            <label htmlFor="password">Password</label>
 
             <div className="password-field">
               <input
@@ -309,11 +302,6 @@ function LoginPage() {
                 {error}
               </p>
             )}
-
-            <label className="remember-option">
-              <input type="checkbox" name="remember" />
-              <span>Remember me</span>
-            </label>
 
             <button
               className="sign-in-button"

@@ -1,5 +1,6 @@
 package com.salaryai.salaryaiapi.organization;
 
+import com.salaryai.salaryaiapi.admin.TrustedClientAddressResolver;
 import com.salaryai.salaryaiapi.config.CsrfController;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.api.AfterEach;
@@ -40,6 +41,12 @@ class OrganizationLoginCsrfLifecycleTest {
     @Mock
     private OrganizationAuthenticationService authenticationService;
 
+    @Mock
+    private OrganizationLoginAttemptGuard loginAttemptGuard;
+
+    @Mock
+    private TrustedClientAddressResolver clientAddressResolver;
+
     private MockMvc mockMvc;
 
     @BeforeEach
@@ -61,10 +68,15 @@ class OrganizationLoginCsrfLifecycleTest {
 
         lenient().when(authenticationService.authenticate(
                 any(), any(), any())).thenReturn(authenticated);
+        lenient().when(clientAddressResolver.resolve(any()))
+                .thenReturn("203.0.113.10");
+        lenient().when(loginAttemptGuard.acquireSlot(any())).thenReturn(true);
 
         OrganizationAuthController controller =
                 new OrganizationAuthController(
                         authenticationService,
+                        loginAttemptGuard,
+                        clientAddressResolver,
                         sessionStrategy,
                         new HttpSessionSecurityContextRepository(),
                         csrfTokenRepository

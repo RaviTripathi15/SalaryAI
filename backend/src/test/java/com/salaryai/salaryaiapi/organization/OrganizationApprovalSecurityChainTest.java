@@ -74,6 +74,9 @@ class OrganizationApprovalSecurityChainTest {
     @MockitoBean
     private OrganizationRepository organizationRepository;
 
+    @MockitoBean
+    private OrganizationLoginAttemptGuard organizationLoginAttemptGuard;
+
     private final AtomicReference<String> currentStatus =
             new AtomicReference<>(APPROVED_STATUS);
 
@@ -81,6 +84,9 @@ class OrganizationApprovalSecurityChainTest {
     void setUp() {
         reset(organizationRepository);
         currentStatus.set(APPROVED_STATUS);
+
+        when(organizationLoginAttemptGuard.acquireSlot(anyString()))
+                .thenReturn(true);
 
         when(organizationRepository.existsByIdAndStatus(
                 eq(ORGANIZATION_ID), eq(APPROVED_STATUS)))

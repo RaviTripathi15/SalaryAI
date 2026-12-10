@@ -47,6 +47,8 @@ class ProductionConfigurationValidatorTest {
             "salaryai.security.login-limiter.previous-key-id=previous",
             "salaryai.security.login-limiter.max-attempts=10",
             "salaryai.security.login-limiter.max-active-sources=10000",
+            "salaryai.security.organization-login-limiter.max-attempts=10",
+            "salaryai.security.organization-login-limiter.max-active-sources=10000",
             "spring.datasource.hikari.maximum-pool-size=10",
             "spring.datasource.hikari.minimum-idle=2",
             "spring.datasource.hikari.connection-timeout=10000",
@@ -245,6 +247,23 @@ class ProductionConfigurationValidatorTest {
         cap.setProperty("salaryai.security.login-limiter.max-active-sources", "0");
         assertValidationFailure(
                 cap, "salaryai.security.login-limiter.max-active-sources must be positive");
+    }
+
+    @Test
+    void rejectsInvalidOrganizationLoginLimiterPolicy() {
+        MockEnvironment attempts = safeEnvironment();
+        attempts.setProperty(
+                "salaryai.security.organization-login-limiter.max-attempts", "0");
+        assertValidationFailure(
+                attempts,
+                "salaryai.security.organization-login-limiter.max-attempts must be positive");
+
+        MockEnvironment cap = safeEnvironment();
+        cap.setProperty(
+                "salaryai.security.organization-login-limiter.max-active-sources", "0");
+        assertValidationFailure(
+                cap,
+                "salaryai.security.organization-login-limiter.max-active-sources must be positive");
     }
 
     @Test

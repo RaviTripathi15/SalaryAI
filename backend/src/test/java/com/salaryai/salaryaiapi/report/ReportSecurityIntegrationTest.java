@@ -150,6 +150,26 @@ class ReportSecurityIntegrationTest {
     }
 
     @Test
+    void crossTenantAttendanceExportRejectsForeignEmployee() throws Exception {
+        Organization organizationA = ReportTestFixtures.organization(
+                organizationRepository, "export-tenant-a");
+        Organization organizationB = ReportTestFixtures.organization(
+                organizationRepository, "export-tenant-b");
+        Employee foreign = ReportTestFixtures.employee(
+                employeeRepository, organizationA, "EXPORT-SECRET",
+                EmploymentStatus.ACTIVE, "Confidential", "Engineer",
+                LocalDate.of(2024, 1, 1));
+        MockHttpSession sessionB = ReportTestFixtures.session(organizationB);
+
+        mockMvc.perform(get(ReportTestFixtures.PATH + "/exports/attendance.xlsx")
+                        .session(sessionB)
+                        .param("fromDate", "2026-06-01")
+                        .param("toDate", "2026-06-30")
+                        .param("employeeId", foreign.getId().toString()))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
     void unauthenticatedRequestsAreRejected() throws Exception {
         mockMvc.perform(get(ReportTestFixtures.PATH + "/employees/summary"))
                 .andExpect(status().isUnauthorized());

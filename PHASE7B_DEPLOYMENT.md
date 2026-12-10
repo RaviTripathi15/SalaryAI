@@ -4,6 +4,9 @@ Status: implementation and local static validation are complete. No cloud
 resources, DNS records, certificates, databases, images, or charges were
 created. Docker is not installed in the current workstation, so image builds and
 the local Compose stack remain externally blocked until Docker is available.
+The Phase 7A remediation adds the V9 organization login limiter and removes the
+unwired password-recovery/remember-me placeholders; see
+`PHASE7A_OPERATIONS.md`.
 
 This document is the deployment contract for the provider-neutral artifacts in
 this repository. The implementation keeps the Phase 7A security model intact
@@ -65,24 +68,30 @@ Official references:
 - Google Cloud SQL from Cloud Run: <https://cloud.google.com/sql/docs/postgres/connect-run>
 - Google Secret Manager: <https://cloud.google.com/secret-manager/docs>
 
-### Recommendation
+### Provider evaluation (no provider selected)
 
-Use **AWS ECS on Fargate + Application Load Balancer + RDS for PostgreSQL +
-Secrets Manager + ACM** for the first production deployment.
+This milestone does **not** select, provision, or recommend a single cloud
+provider. The evaluation below exists to show that the provider-neutral artifacts
+can be mapped to each of the three major platforms and to record the deciding
+constraint. Provider, region, data-residency, and cost decisions remain with the
+deployment owner and must be made before staging.
 
 The deciding constraint is the current authentication model: Spring Security
 stores the authenticated session in servlet `HttpSession` memory
-(`HttpSessionSecurityContextRepository`). ALB target-group stickiness is the
-most direct managed fit for that model. Fargate avoids server management, RDS
-provides a managed PostgreSQL contract, Secrets Manager supports ECS secret
-injection, and ACM supplies the public certificate used by the ALB HTTPS
-listener.
+(`HttpSessionSecurityContextRepository`). Any selected platform must therefore
+provide sticky routing to a live replica (or a later shared session store); the
+choice of vendor does not change this requirement.
 
-Azure Container Apps is a strong second choice and is operationally simpler.
-Its session affinity is limited to single-revision mode, and a replica that
-becomes unavailable causes the client to be routed elsewhere. Google Cloud Run
-session affinity is explicitly best effort, so it is not a durable replacement
-for an in-memory session store.
+Per-provider notes, without selecting one:
+
+- AWS: ALB target-group stickiness supports the in-memory session model; ECS on
+  Fargate avoids server management; RDS, Secrets Manager, and ACM cover the
+  database, secret, and certificate concerns.
+- Azure: Container Apps session affinity is limited to single-revision mode; a
+  replica that becomes unavailable routes the client elsewhere.
+- Google Cloud: Cloud Run session affinity is explicitly best effort, so it is
+  not a durable replacement for an in-memory session store without additional
+  work.
 
 Stickiness is a compatibility measure, not a session-storage guarantee. On any
 provider, a task/replica replacement or rollout can invalidate in-memory
@@ -131,6 +140,10 @@ context; Docker does not apply a bare `.dockerignore` pattern recursively.
 
 `frontend/Dockerfile` builds the Vite application with Node 24 and serves the
 result from nginx 1.27 on port `8080`.
+
+The sign-in hero image is a bundled asset (`src/assets/hero.png`), not a
+third-party URL. The restrictive `img-src 'self' data:` CSP therefore remains in
+force without an external image dependency or privacy leak.
 
 `VITE_API_BASE_URL` is a build-time setting:
 
@@ -196,6 +209,10 @@ Optional non-secret tuning:
   accepted in production)
 - `DB_POOL_SIZE` (default `10`)
 - `DB_POOL_MIN_IDLE` (default `2`)
+- `salaryai.security.organization-login-limiter.max-attempts` (default `10`,
+  must be `1..100`)
+- `salaryai.security.organization-login-limiter.max-active-sources` (default
+  `10000`, must be positive)
 
 Do not print, commit, or inject these values into test logs. The production
 validator reports only property names and expected states.
@@ -281,8 +298,10 @@ This is a deployment constraint, not a claim that sticky sessions are durable.
 
 ## 6. Flyway release strategy
 
-V1 through V8 are immutable. `spring.flyway.baseline-on-migrate=false` and
-`validate-on-migrate=true` remain in force. Production application startup still
+V1 through V8 are immutable. Phase 7B adds `V9__organization_login_rate_limit.sql`
+as a new forward-only migration; it is additive (new table, functions and index)
+and does not alter existing objects. `spring.flyway.baseline-on-migrate=false`
+and `validate-on-migrate=true` remain in force. Production application startup still
 validates/migrates through the existing custom Flyway bean, but the release
 process should run a dedicated one-off job first so migration failures stop the
 rollout before new application tasks receive traffic.
@@ -391,15 +410,36 @@ filled copy; keep real values in the cloud secret manager.
 
 ## 10. Validation status
 
-Verified locally without Docker:
+Verified locally during the Phase 7A remediation / Phase 7B closure pass:
 
-- Backend full test suite: 436 tests, 0 failures, 0 errors, 1 skipped
-  (isolated `salaryai_test` database).
-- Frontend: 29 test files / 198 tests passed; TypeScript and production build
-  succeeded; lint reported only pre-existing `react(set-state-in-effect)`
-  warnings.
-- Static Compose/YAML parsing, Dockerfile/secret-pattern review, and recursive
-  `.dockerignore` review.
+- Backend production compile and test compile: `./mvnw -o -B -ntp -DskipTests
+  compile` and `./mvnw -o -B -ntp test-compile` both succeeded (201 main sources;
+  all test sources including the new V9 limiter tests).
+- Backend non-database unit tests: the selected DB-free test classes
+  (including `ProductionConfigurationValidatorTest`,
+  `OrganizationLoginAttemptGuardTest`, `OrganizationLoginAttemptRepositoryTest`,
+  the platform-admin limiter tests, controller/CSRF unit tests, and the test
+  datasource guards) passed: **205 tests, 0 failures, 0 errors, 0 skipped**.
+- Backend full database-backed suite: **not re-run in the current environment.**
+  The isolated `salaryai_test` database at `localhost:5432` is reachable, but
+  `SALARYAI_TEST_DB_PASSWORD` is unset and the server rejects
+  `salaryai_test_user` with `SQLState 28P01` (password authentication failed).
+  No credential was guessed or supplied. The last recorded full-suite result
+  before the final source edits was 436 tests, 0 failures, 0 errors, 1 skipped;
+  it is a stale baseline and must not be reported as the closing run. The
+  authoritative run is the CI backend job, which provisions its own ephemeral
+  PostgreSQL service.
+- Frontend: 29 test files / 198 tests passed; `tsc -b && vite build` succeeded
+  (bundled `hero.png`, no external image request); lint exited 0 with only
+  pre-existing `react(set-state-in-effect)` warnings.
+- Tenant-isolation review: attendance, leave/holiday, corrections, payroll, and
+  reports derive the tenant only from the authenticated principal; the report
+  export path now also has an explicit cross-tenant `employeeId` rejection test.
+- Manual structural review of the Compose file, Dockerfiles, nginx templates,
+  CI workflow, and recursive `.dockerignore`; entrypoint shell syntax checked
+  with `sh -n`. No hardcoded production secret was found (only clearly labelled
+  local/CI placeholders). The executable `docker compose config` check is part
+  of the CI containers job because Docker/Compose is unavailable here.
 - Base image tags checked against the registry; `nginx:1.27-alpine` was
   inspected at the layer level and contains `/usr/bin/envsubst`, which the
   frontend entrypoint uses.
@@ -423,11 +463,32 @@ Verified locally without Docker:
 
 Externally blocked or not performed:
 
+- Backend full database-backed test suite in this workstation: blocked by the
+  absent/incorrect `SALARYAI_TEST_DB_PASSWORD` for the isolated
+  `salaryai_test` database. CI provides the ephemeral database and password.
 - Docker image build and image inspection.
 - Compose stack startup and browser login/CSRF flow.
 - Cloud provisioning, DNS, certificates, secrets, migrations, and live
   deployment.
 - Cloud provider-specific infrastructure-as-code and OIDC deployment workflow.
+
+## 10.1 Staging requirements
+
+Before any production decision, a staging environment must demonstrate:
+
+- The same image digest, `prod` profile, and secret-injection path intended for
+  production (never production credentials).
+- A successful one-off V9 Flyway job against a baselined staging database,
+  followed by application schema validation.
+- Organization login throttling: the 11th attempt from one canonical source in a
+  five-minute window returns `429`; a limiter outage returns `503`; a normal
+  failed login still returns the generic `401`.
+- Cross-tenant negative checks for employees, attendance, leave/holiday,
+  corrections, payroll, and report/export endpoints using two staging tenants.
+- Session stickiness across a rolling replacement, and the accepted
+  re-authentication behavior when a replica is removed.
+- Health probes, HTTPS/cookie flags, CSRF issuance, and the absence of secret or
+  SQL-verbosity leakage in logs.
 
 These are prerequisites, not successful validations. Do not report container
 runtime success until Docker or the target CI runner builds and starts the
@@ -440,7 +501,7 @@ images.
 - [ ] Managed PostgreSQL provisioned with a non-owner runtime role.
 - [ ] `DB_URL` contains no `ssl*` parameter; no Hikari connection/driver
       override; `DB_SSLMODE` is `verify-full` or `verify-ca`.
-- [ ] V1-V8 migration state verified; backup taken.
+- [ ] V1-V9 migration state verified; backup taken.
 - [ ] Secrets created in the cloud secret manager.
 - [ ] `TRUSTED_PROXY_CIDRS`/`TRUSTED_PROXY_HOPS` match the actual ingress path.
 - [ ] TLS certificate and DNS ready; HTTPS redirect enforced at ingress.

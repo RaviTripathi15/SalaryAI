@@ -11,7 +11,10 @@ Read-only inspection of the development database (`salaryai_db`, PostgreSQL
 `platform_admins` and no Flyway history table. `V1__baseline.sql` reconstructs
 exactly those two tables from catalogue metadata (not from entity annotations)
 and is a no-op when they already exist. `V2` creates the Phase 3 `employees`
-table; `V3` creates the Phase 4 attendance tables.
+table; `V3` creates the Phase 4 attendance tables. `V4`-`V7` add attendance
+snapshots, payroll, payroll audit and reporting/profile objects. `V8` adds the
+platform-admin bootstrap state and platform-admin login limiter. `V9` adds the
+organization login limiter in a separate table and advisory-lock namespace.
 
 `spring.flyway.baseline-on-migrate=false` and `spring.flyway.enabled=false` are
 deliberate: an existing database with data must never be baselined automatically.
