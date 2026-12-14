@@ -1,1 +1,1 @@
-# Salary
+# SalaryAI
