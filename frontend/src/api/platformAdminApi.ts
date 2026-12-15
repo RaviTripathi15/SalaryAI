@@ -4,6 +4,27 @@ import { apiUrl } from './apiBase'
 const API_BASE_URL = apiUrl('/api/v1/platform-admin')
 const CSRF_URL = apiUrl('/api/v1/csrf')
 
+const INVALID_LOGIN_MESSAGE = 'Invalid email or password.'
+const THROTTLE_MESSAGE = 'Too many sign-in attempts. Try again later.'
+const LIMITER_UNAVAILABLE_MESSAGE =
+  'Sign-in is temporarily unavailable. Please try again later.'
+const SESSION_FAILURE_MESSAGE =
+  'Your administrator session is not active. Please sign in again.'
+const WRONG_PRINCIPAL_MESSAGE =
+  'This account is not authorized for platform administration.'
+const NOT_FOUND_MESSAGE = 'The requested item was not found.'
+const GENERIC_FAILURE_MESSAGE =
+  'Unable to complete the request. Please try again.'
+
+// Only messages explicitly emitted by the platform-admin API are safe to
+// surface. Raw response bodies may contain internal framework or database
+// details and must never be shown to users.
+const SAFE_SERVER_MESSAGES = new Set([
+  INVALID_LOGIN_MESSAGE,
+  THROTTLE_MESSAGE,
+  LIMITER_UNAVAILABLE_MESSAGE,
+])
+
 // Information returned after a successful administrator login.
 export interface AdminLoginResponse {
   id: number
@@ -44,23 +65,47 @@ async function getCsrfToken(): Promise<CsrfResponse> {
   return response.json() as Promise<CsrfResponse>
 }
 
-// Read an API error message when the server provides one.
-async function readError(response: Response): Promise<string> {
-  const errorBody = await response.text()
+// Read only an explicitly safe server message; otherwise map the status to a
+// user-safe message. The raw response body is never returned to the UI.
+async function readError(
+  response: Response,
+  loginFallback = INVALID_LOGIN_MESSAGE,
+): Promise<string> {
+  let serverMessage = ''
 
   try {
-    const parsed = JSON.parse(errorBody) as {
-      error?: string
-      message?: string
+    const parsed = JSON.parse(await response.text()) as {
+      error?: unknown
+      message?: unknown
     }
 
-    return (
-      parsed.error ||
-      parsed.message ||
-      `Request failed (${response.status}).`
-    )
+    for (const candidate of [parsed.error, parsed.message]) {
+      if (typeof candidate === 'string' && candidate.trim()) {
+        serverMessage = candidate.trim()
+        break
+      }
+    }
   } catch {
-    return errorBody || `Request failed (${response.status}).`
+    // Malformed or non-JSON bodies deliberately use the generic message.
+  }
+
+  if (SAFE_SERVER_MESSAGES.has(serverMessage)) {
+    return serverMessage
+  }
+
+  switch (response.status) {
+    case 401:
+      return loginFallback
+    case 403:
+      return WRONG_PRINCIPAL_MESSAGE
+    case 404:
+      return NOT_FOUND_MESSAGE
+    case 429:
+      return THROTTLE_MESSAGE
+    case 503:
+      return LIMITER_UNAVAILABLE_MESSAGE
+    default:
+      return GENERIC_FAILURE_MESSAGE
   }
 }
 
@@ -82,7 +127,7 @@ export async function loginPlatformAdmin(
   })
 
   if (!response.ok) {
-    throw new Error(await readError(response))
+    throw new Error(await readError(response, INVALID_LOGIN_MESSAGE))
   }
 
   return response.json() as Promise<AdminLoginResponse>
@@ -96,7 +141,7 @@ export async function getCurrentPlatformAdmin(): Promise<AdminLoginResponse> {
   })
 
   if (!response.ok) {
-    throw new Error('Your administrator session is not active. Please sign in again.')
+    throw new Error(SESSION_FAILURE_MESSAGE)
   }
 
   return response.json() as Promise<AdminLoginResponse>
@@ -115,7 +160,7 @@ export async function logoutPlatformAdmin(): Promise<void> {
   })
 
   if (!response.ok) {
-    throw new Error(await readError(response))
+    throw new Error(await readError(response, SESSION_FAILURE_MESSAGE))
   }
 }
 
@@ -127,7 +172,7 @@ export async function getPendingOrganizations(): Promise<OrganizationReview[]> {
   })
 
   if (!response.ok) {
-    throw new Error(await readError(response))
+    throw new Error(await readError(response, SESSION_FAILURE_MESSAGE))
   }
 
   return response.json() as Promise<OrganizationReview[]>
@@ -152,7 +197,7 @@ export async function reviewOrganization(
   )  
 
   if (!response.ok) {
-    throw new Error(await readError(response))
+    throw new Error(await readError(response, SESSION_FAILURE_MESSAGE))
   }
 
   return response.json() as Promise<OrganizationReview>
@@ -167,7 +212,7 @@ export async function getOrganizationStatusCounts(): Promise<OrganizationStatusC
   })
 
   if (!response.ok) {
-    throw new Error(await readError(response))
+    throw new Error(await readError(response, SESSION_FAILURE_MESSAGE))
   }
 
   return response.json() as Promise<OrganizationStatusCounts>
@@ -188,7 +233,7 @@ export async function getOrganizationsByStatus(
   )
 
   if (!response.ok) {
-    throw new Error(await readError(response))
+    throw new Error(await readError(response, SESSION_FAILURE_MESSAGE))
   }
 
   return response.json() as Promise<OrganizationReview[]>

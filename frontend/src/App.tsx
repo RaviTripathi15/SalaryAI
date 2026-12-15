@@ -1,5 +1,6 @@
 
 import { useState } from 'react'
+import type { ReactNode } from 'react'
 import OrganizationDashboard from './pages/OrganizationDashboard'
 import PlatformAdminDashboard from './pages/PlatformAdminDashboard'
 import PlatformAdminLogin from './pages/PlatformAdminLogin'
@@ -33,6 +34,7 @@ import {
   OrganizationSettingsPage,
 } from './pages/OrganizationAdminPages'
 import heroPhoto from './assets/hero.png'
+import SessionGate from './components/SessionGate'
 import './App.css'
 
 function LoginPage() {
@@ -358,6 +360,14 @@ function LoginPage() {
   )
 }
 
+function organizationRoute(page: ReactNode) {
+  return <SessionGate kind="organization">{page}</SessionGate>
+}
+
+function platformAdminRoute(page: ReactNode) {
+  return <SessionGate kind="platform-admin">{page}</SessionGate>
+}
+
 function App() {
   return (
     <Routes>
@@ -366,104 +376,104 @@ function App() {
 
       <Route
         path="/organization/dashboard"
-        element={<OrganizationDashboard />}
+        element={organizationRoute(<OrganizationDashboard />)}
       />
 
       <Route
         path="/organization/employees"
-        element={<EmployeeListPage />}
+        element={organizationRoute(<EmployeeListPage />)}
       />
       <Route
         path="/organization/employees/new"
-        element={<EmployeeFormPage mode="create" />}
+        element={organizationRoute(<EmployeeFormPage mode="create" />)}
       />
       <Route
         path="/organization/employees/:id"
-        element={<EmployeeDetailsPage />}
+        element={organizationRoute(<EmployeeDetailsPage />)}
       />
       <Route
         path="/organization/employees/:id/edit"
-        element={<EmployeeFormPage mode="edit" />}
+        element={organizationRoute(<EmployeeFormPage mode="edit" />)}
       />
 
       <Route
         path="/organization/attendance"
-        element={<AttendanceDashboardPage />}
+        element={organizationRoute(<AttendanceDashboardPage />)}
       />
       <Route
         path="/organization/attendance/daily"
-        element={<DailyAttendancePage />}
+        element={organizationRoute(<DailyAttendancePage />)}
       />
       <Route
         path="/organization/attendance/history"
-        element={<EmployeeAttendanceHistoryPage />}
+        element={organizationRoute(<EmployeeAttendanceHistoryPage />)}
       />
       <Route
         path="/organization/attendance/monthly"
-        element={<MonthlyAttendancePage />}
+        element={organizationRoute(<MonthlyAttendancePage />)}
       />
       <Route
         path="/organization/attendance/recording"
-        element={<AttendanceRecordingPage />}
+        element={organizationRoute(<AttendanceRecordingPage />)}
       />
       <Route
         path="/organization/attendance/schedules"
-        element={<ScheduleManagementPage />}
+        element={organizationRoute(<ScheduleManagementPage />)}
       />
       <Route
         path="/organization/attendance/leave"
-        element={<LeaveManagementPage />}
+        element={organizationRoute(<LeaveManagementPage />)}
       />
       <Route
         path="/organization/attendance/holidays"
-        element={<HolidayManagementPage />}
+        element={organizationRoute(<HolidayManagementPage />)}
       />
       <Route
         path="/organization/attendance/corrections"
-        element={<AttendanceCorrectionsPage />}
+        element={organizationRoute(<AttendanceCorrectionsPage />)}
       />
 
       <Route
         path="/organization/payroll"
-        element={<PayrollDashboardPage />}
+        element={organizationRoute(<PayrollDashboardPage />)}
       />
       <Route
         path="/organization/payroll/configurations"
-        element={<PayrollConfigurationPage />}
+        element={organizationRoute(<PayrollConfigurationPage />)}
       />
       <Route
         path="/organization/payroll/periods"
-        element={<PayrollPeriodPage />}
+        element={organizationRoute(<PayrollPeriodPage />)}
       />
       <Route
         path="/organization/payroll/history"
-        element={<PayrollHistoryPage />}
+        element={organizationRoute(<PayrollHistoryPage />)}
       />
 
       <Route
         path="/organization/reports"
-        element={<ReportingDashboardPage />}
+        element={organizationRoute(<ReportingDashboardPage />)}
       />
       <Route
         path="/organization/reports/employees"
-        element={<EmployeeReportPage />}
+        element={organizationRoute(<EmployeeReportPage />)}
       />
       <Route
         path="/organization/reports/attendance"
-        element={<AttendanceReportPage />}
+        element={organizationRoute(<AttendanceReportPage />)}
       />
       <Route
         path="/organization/reports/payroll"
-        element={<PayrollReportPage />}
+        element={organizationRoute(<PayrollReportPage />)}
       />
 
       <Route
         path="/organization/profile"
-        element={<OrganizationProfilePage />}
+        element={organizationRoute(<OrganizationProfilePage />)}
       />
       <Route
         path="/organization/settings"
-        element={<OrganizationSettingsPage />}
+        element={organizationRoute(<OrganizationSettingsPage />)}
       />
 
       <Route
@@ -473,7 +483,7 @@ function App() {
 
       <Route
         path="/platform-admin/dashboard"
-        element={<PlatformAdminDashboard />}
+        element={platformAdminRoute(<PlatformAdminDashboard />)}
       />
     </Routes>
   )

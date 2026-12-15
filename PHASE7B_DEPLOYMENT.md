@@ -1,12 +1,16 @@
 # Phase 7B cloud deployment foundation
 
-Status: implementation and local static validation are complete. No cloud
-resources, DNS records, certificates, databases, images, or charges were
-created. Docker is not installed in the current workstation, so image builds and
-the local Compose stack remain externally blocked until Docker is available.
-The Phase 7A remediation adds the V9 organization login limiter and removes the
-unwired password-recovery/remember-me placeholders; see
-`PHASE7A_OPERATIONS.md`.
+Status: implementation, safe local verification, and runtime-closure static
+checks are complete. No cloud resources, DNS records, certificates, databases,
+images, or charges were created. Docker is not installed in the current
+workstation, so image builds and the local Compose stack remain externally
+blocked until Docker is available. The Phase 7A remediation adds the V9
+organization login limiter and removes the unwired password-recovery/remember-me
+placeholders; see `PHASE7A_OPERATIONS.md`.
+
+This closure pass also added a route-level frontend session gate and sanitized
+platform-admin API error text. Backend authorization remains the authoritative
+security boundary. Current verification numbers are recorded in section 10.
 
 This document is the deployment contract for the provider-neutral artifacts in
 this repository. The implementation keeps the Phase 7A security model intact
@@ -410,67 +414,65 @@ filled copy; keep real values in the cloud secret manager.
 
 ## 10. Validation status
 
-Verified locally during the Phase 7A remediation / Phase 7B closure pass:
+Verified locally in the Phase 7B Runtime Closure pass:
 
-- Backend production compile and test compile: `./mvnw -o -B -ntp -DskipTests
-  compile` and `./mvnw -o -B -ntp test-compile` both succeeded (201 main sources;
-  all test sources including the new V9 limiter tests).
-- Backend non-database unit tests: the selected DB-free test classes
-  (including `ProductionConfigurationValidatorTest`,
-  `OrganizationLoginAttemptGuardTest`, `OrganizationLoginAttemptRepositoryTest`,
-  the platform-admin limiter tests, controller/CSRF unit tests, and the test
-  datasource guards) passed: **205 tests, 0 failures, 0 errors, 0 skipped**.
-- Backend full database-backed suite: **not re-run in the current environment.**
-  The isolated `salaryai_test` database at `localhost:5432` is reachable, but
-  `SALARYAI_TEST_DB_PASSWORD` is unset and the server rejects
-  `salaryai_test_user` with `SQLState 28P01` (password authentication failed).
-  No credential was guessed or supplied. The last recorded full-suite result
-  before the final source edits was 436 tests, 0 failures, 0 errors, 1 skipped;
-  it is a stale baseline and must not be reported as the closing run. The
-  authoritative run is the CI backend job, which provisions its own ephemeral
-  PostgreSQL service.
-- Frontend: 29 test files / 198 tests passed; `tsc -b && vite build` succeeded
-  (bundled `hero.png`, no external image request); lint exited 0 with only
-  pre-existing `react(set-state-in-effect)` warnings.
-- Tenant-isolation review: attendance, leave/holiday, corrections, payroll, and
-  reports derive the tenant only from the authenticated principal; the report
-  export path now also has an explicit cross-tenant `employeeId` rejection test.
-- Manual structural review of the Compose file, Dockerfiles, nginx templates,
-  CI workflow, and recursive `.dockerignore`; entrypoint shell syntax checked
-  with `sh -n`. No hardcoded production secret was found (only clearly labelled
-  local/CI placeholders). The executable `docker compose config` check is part
-  of the CI containers job because Docker/Compose is unavailable here.
-- Base image tags checked against the registry; `nginx:1.27-alpine` was
-  inspected at the layer level and contains `/usr/bin/envsubst`, which the
-  frontend entrypoint uses.
-- Production validator unit tests for TLS (including duplicate, encoded, and
-  verifier-override `ssl*` rejection, Hikari `jdbc-url` overrides, and alternate
-  `data-source-properties` TLS keys), pool, proxy, CSRF/session cookies, HMAC,
-  Flyway, and SQL-logging failures.
-- Frontend API-base tests for same-origin prefix normalization and rejection of
-  absolute/cross-origin values.
-- Frontend nginx entrypoint validation exercised locally for accepted origins
-  and rejected paths/credentials/query strings (Docker still required for the
-  real image).
-- Migration-profile wiring exercised with
-  `--spring.main.web-application-type=none` against `salaryai_test`: the non-web
-  context progressed to the Flyway bean, which correctly failed closed because
-  that reused test schema is non-empty and has no schema history. A fresh
-  Compose volume is empty, and a real release database must be confirmed as
-  baselined first.
-- Actuator liveness and readiness integration tests.
-- Git working-tree preservation and Phase 7A/V1-V8 preservation checks.
+- Toolchain: Java 25, Maven wrapper 3.10.0, Node 24.21.0, npm 11.19.0.
+- Backend compile: `./mvnw -B -ntp -DskipTests test-compile` succeeded. Maven
+  printed a non-fatal `401` metadata warning for the optional
+  `flyway-community-db-support` repository; the build completed successfully.
+- Backend DB-free tests: the 36-class command in `README.md` passed with
+  **217 tests, 0 failures, 0 errors, 0 skipped**. The command covers production
+  config validation, limiter guards and repositories, controller/CSRF
+  lifecycles, trusted proxy resolution, HMAC keys, tenant authorization,
+  payroll calculation, XLSX safety, and test-datasource guards. Stack traces in
+  the console are expected output from negative-path tests, not test failures.
+- Backend full database-backed suite: **blocked**. `DB_URL`, `DB_USERNAME`,
+  `DB_PASSWORD`, and `SALARYAI_TEST_DB_PASSWORD` are all `UNSET`. No credential
+  was guessed and no database connection was attempted. CI remains the
+  authoritative runner because it provisions its own ephemeral `salaryai_test`
+  service.
+- Frontend: `npm ci` succeeded after unsetting the host-specific
+  `npm_config_allow_scripts` variable for that command only; TypeScript
+  (`tsc -b --pretty false`) exited 0; `npm test` passed **31 test files /
+  210 tests**; `npm run build` produced the Vite bundle with the bundled
+  `hero.png`; `npm run lint` exited 0 with four pre-existing
+  `react(set-state-in-effect)` warnings and no new warnings.
+- Frontend security fixes verified: platform-admin API errors now return only
+  explicit safe server messages or status-based generic messages; a
+  route-level `SessionGate` prevents protected organization and platform-admin
+  pages from rendering before session verification, handles expired sessions,
+  and keeps the two sign-in flows separate. Backend authorization is unchanged
+  and remains authoritative.
+- Frontend API-base tests cover same-origin prefix normalization and rejection
+  of absolute/cross-origin values.
+- Structural review of the Compose file, both Dockerfiles, nginx templates,
+  CI workflow, and recursive `.dockerignore` files found no committed real
+  secret. The nginx entrypoint passed `sh -n`.
+- Tenant-isolation review found tenant IDs derived from authenticated
+  principals across employees, attendance, leave/holiday, payroll, and reports;
+  cross-tenant report-export rejection is covered by existing tests.
+- Git working tree was clean at baseline. The only intentional changes in this
+  closure pass are `frontend/src/components/SessionGate.tsx`,
+  `frontend/src/components/SessionGate.test.tsx`,
+  `frontend/src/api/platformAdminApi.ts`,
+  `frontend/src/api/platformAdminApi.test.ts`, `frontend/src/App.tsx`,
+  `frontend/src/App.test.tsx`, `README.md`, and this deployment document; no
+  migration file, Phase 7A source, or unrelated file was changed.
 
 Externally blocked or not performed:
 
-- Backend full database-backed test suite in this workstation: blocked by the
-  absent/incorrect `SALARYAI_TEST_DB_PASSWORD` for the isolated
-  `salaryai_test` database. CI provides the ephemeral database and password.
-- Docker image build and image inspection.
-- Compose stack startup and browser login/CSRF flow.
-- Cloud provisioning, DNS, certificates, secrets, migrations, and live
-  deployment.
-- Cloud provider-specific infrastructure-as-code and OIDC deployment workflow.
+- Docker image builds, image inspection, and container startup: Docker is not
+  installed in this workstation. `docker compose config` therefore remains a
+  CI-only check, not a completed local validation.
+- Browser login/CSRF smoke tests and runtime HTTP smoke tests.
+- Full DB-backed backend suite, fresh V1-V9 migration run, Flyway history
+  inspection, and application startup after migration.
+- Remote GitHub CI execution: GitHub CLI is unavailable and no CI run was
+  observed. A valid workflow file is not proof that CI passed.
+- Cloud provisioning, DNS, certificates, secret injection, staging deployment,
+  and live migration.
+- Cloud provider-specific infrastructure-as-code, registry publishing, and OIDC
+  deployment workflow.
 
 ## 10.1 Staging requirements
 
