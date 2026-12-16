@@ -1,4 +1,4 @@
-# SalaryAI
+# Salary
 
 SalaryAI is a tenant-isolated workforce management and payroll application. An
 organization administrator signs in to manage employees, attendance schedules,
