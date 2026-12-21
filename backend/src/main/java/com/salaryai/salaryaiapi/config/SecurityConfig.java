@@ -7,6 +7,7 @@ import com.salaryai.salaryaiapi.exception.OrganizationAuthenticationEntryPoint;
 import com.salaryai.salaryaiapi.organization.OrganizationApprovalAuthorizationManager;
 import com.salaryai.salaryaiapi.organization.OrganizationAuthenticationProvider;
 
+import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -34,6 +35,7 @@ import java.util.List;
 public class SecurityConfig {
 
     @Bean
+    @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
     public SecurityFilterChain securityFilterChain(
             HttpSecurity http,
             SecurityContextRepository securityContextRepository,
